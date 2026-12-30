@@ -1,0 +1,45 @@
+name: docforge-m0
+services:
+  mysql:
+    image: mysql:8.4.5
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: docforge_test
+      MYSQL_USER: docforge
+      MYSQL_PASSWORD: ${DF_PASSWORD:?run start.ps1}
+    ports: ["127.0.0.1:13306:3306"]
+    volumes: ["mysql:/var/lib/mysql"]
+  minio:
+    image: bitnamilegacy/minio:2025.7.23
+    environment:
+      MINIO_ROOT_USER: docforge
+      MINIO_ROOT_PASSWORD: ${DF_PASSWORD}
+    ports: ["127.0.0.1:19000:9000"]
+    volumes: ["minio:/bitnami/minio/data"]
+  elasticsearch:
+    image: elasticsearch:8.17.4
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["127.0.0.1:19200:9200"]
+    volumes: ["es:/usr/share/elasticsearch/data"]
+  rabbitmq:
+    image: rabbitmq:4.1.0-alpine
+    hostname: docforge-rabbit
+    environment:
+      RABBITMQ_DEFAULT_USER: docforge
+      RABBITMQ_DEFAULT_PASS: ${DF_PASSWORD}
+    ports: ["127.0.0.1:15672:5672"]
+    volumes: ["rabbit:/var/lib/rabbitmq"]
+  redis:
+    image: redis:7.4.2-alpine
+    command: redis-server --appendonly yes
+    ports: ["127.0.0.1:16379:6379"]
+    volumes: ["redis:/data"]
+volumes:
+  mysql:
+  minio:
+  es:
+  rabbit:
+  redis:

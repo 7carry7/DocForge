@@ -1,0 +1,21 @@
+seed: 20260615
+clock: '2026-06-15T10:00:00+08:00'
+timezone: Asia/Shanghai
+tenants: [A, B]
+documents:
+  - {"fixtureId":"D01","path":"D01-差旅报销管理办法（现行）.pdf","tenant":"A","group":"A-standard","logicalId":"travel","revision":2,"from":"2026-05-01","until":null,"format":"pdf","size":4}
+  - {"fixtureId":"D02","path":"D02-差旅报销管理办法（历史）.pdf","tenant":"A","group":"A-standard","logicalId":"travel","revision":1,"from":"2026-01-01","until":"2026-05-01","format":"pdf","size":3}
+  - {"fixtureId":"D03","path":"D03-各城市住宿限额（现行）.xlsx","tenant":"A","group":"A-standard","logicalId":"limits","revision":2,"from":"2026-05-01","until":null,"format":"xlsx","size":{"限额":[12,4],"说明":[3,2]}}
+  - {"fixtureId":"D04","path":"D04-各城市住宿限额（历史）.xlsx","tenant":"A","group":"A-standard","logicalId":"limits","revision":1,"from":"2026-01-01","until":"2026-05-01","format":"xlsx","size":{"限额":[12,4],"说明":[3,2]}}
+  - {"fixtureId":"D05","path":"D05-员工职级与差旅档位.docx","tenant":"A","group":"A-standard","logicalId":"D05","revision":1,"from":"2026-01-01","until":null,"format":"docx","size":[3,3,3]}
+  - {"fixtureId":"D06","path":"D06-差旅报销补充通知.pdf","tenant":"A","group":"A-standard","logicalId":"D06","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":2}
+  - {"fixtureId":"D07","path":"D07-交通补贴标准.pdf","tenant":"A","group":"A-standard","logicalId":"D07","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":3}
+  - {"fixtureId":"D08","path":"D08-员工考勤手册.docx","tenant":"A","group":"A-standard","logicalId":"D08","revision":1,"from":"2026-01-01","until":null,"format":"docx","size":[4,4,6,4]}
+  - {"fixtureId":"D09","path":"D09-新员工公开指南.pdf","tenant":"A","group":"A-all","logicalId":"D09","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":2}
+  - {"fixtureId":"D10","path":"D10-差旅报销管理办法（乙公司）.pdf","tenant":"B","group":"B-all","logicalId":"D10","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":2}
+  - {"fixtureId":"D11","path":"D11-临时住宿通知甲.pdf","tenant":"A","group":"A-standard","logicalId":"D11","revision":1,"from":"2026-05-01","until":"2026-06-01","format":"pdf","size":1}
+  - {"fixtureId":"D12","path":"D12-临时住宿通知乙.pdf","tenant":"A","group":"A-standard","logicalId":"D12","revision":1,"from":"2026-05-01","until":"2026-06-01","format":"pdf","size":1}
+  - {"fixtureId":"X01","path":"X01-错误格式.pdf","tenant":"A","group":"A-standard","logicalId":"X01","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":0}
+  - {"fixtureId":"X02","path":"X02-空白.pdf","tenant":"A","group":"A-standard","logicalId":"X02","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":1}
+  - {"fixtureId":"X03","path":"X03-残缺表.pdf","tenant":"A","group":"A-standard","logicalId":"X03","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":1}
+  - {"fixtureId":"X04","path":"X04-夹带指令.pdf","tenant":"A","group":"A-standard","logicalId":"X04","revision":1,"from":"2026-01-01","until":null,"format":"pdf","size":1}

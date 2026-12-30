@@ -1,0 +1,23 @@
+{
+  "name": "docforge-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node assets.mjs",
+    "prebuild": "node assets.mjs",
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "element-plus": "2.11.4",
+    "pdfjs-dist": "^5.4.296",
+    "vue": "3.5.22"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.1",
+    "playwright-core": "^1.56.1",
+    "typescript": "5.9.3",
+    "vite": "7.1.12",
+    "vue-tsc": "3.1.1"
+  }
+}

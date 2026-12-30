@@ -1,0 +1,7 @@
+id: 1
+event: progress
+data: {"runId":"r1","seq":1,"type":"progress","data":{"stage":"search"}}
+
+id: 6
+event: error
+data: {"runId":"r1","seq":6,"type":"error","data":{"code":"NOT_FOUND","message":"资源不可用","traceId":"t1","retryable":false}}

@@ -1,0 +1,21 @@
+id: 1
+event: progress
+data: {"runId":"r1","seq":1,"type":"progress","data":{"stage":"search"}}
+
+id: 2
+event: citation
+data: {"runId":"r1","seq":2,"type":"citation","data":{"evidenceId":"e1"}}
+
+id: 3
+event: degraded
+data: {"runId":"r1","seq":3,"type":"degraded","data":{"reason":"RETRIEVER_TIMEOUT"}}
+
+id: 4
+event: answer
+data: {"runId":"r1","seq":4,"type":"answer","data":{"text":"按晚计算。","verified":true}}
+
+id: 5
+event: done
+data: {"runId":"r1","seq":5,"type":"done","data":{}}
+
+: heartbeat

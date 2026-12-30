@@ -1,0 +1,24 @@
+[
+  {
+    "id": "R-OLD",
+    "tenant": "A",
+    "city": "上海",
+    "tier": "二档",
+    "from": "2026-01-01",
+    "until": "2026-05-01",
+    "limit": "450.00",
+    "policy": "D02",
+    "attachment": "D04"
+  },
+  {
+    "id": "R-NEW",
+    "tenant": "A",
+    "city": "上海",
+    "tier": "二档",
+    "from": "2026-05-01",
+    "until": null,
+    "limit": "500.00",
+    "policy": "D01",
+    "attachment": "D03"
+  }
+]

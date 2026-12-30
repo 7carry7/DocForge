@@ -1,0 +1,17 @@
+.venv/
+.tools/
+.env*
+!.env.example
+__pycache__/
+.pytest_cache/
+*.pyc
+node_modules/
+dist/
+web/public/cmaps/
+target/
+fixtures/generated/
+fixtures/.build*/
+reports/
+*.log
+.idea/
+.vscode/

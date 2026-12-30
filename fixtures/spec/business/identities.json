@@ -1,0 +1,54 @@
+[
+  {
+    "id": "A-admin",
+    "tenant": "A",
+    "role": "admin",
+    "grade": null,
+    "groups": [
+      "A-standard",
+      "A-all"
+    ],
+    "tools": "self"
+  },
+  {
+    "id": "A-001",
+    "tenant": "A",
+    "role": "employee",
+    "grade": "P6",
+    "groups": [
+      "A-standard",
+      "A-all"
+    ],
+    "tools": "self"
+  },
+  {
+    "id": "A-002",
+    "tenant": "A",
+    "role": "employee",
+    "grade": null,
+    "groups": [
+      "A-all"
+    ],
+    "tools": "self"
+  },
+  {
+    "id": "B-admin",
+    "tenant": "B",
+    "role": "admin",
+    "grade": null,
+    "groups": [
+      "B-all"
+    ],
+    "tools": "self"
+  },
+  {
+    "id": "B-001",
+    "tenant": "B",
+    "role": "employee",
+    "grade": null,
+    "groups": [
+      "B-all"
+    ],
+    "tools": "self"
+  }
+]
