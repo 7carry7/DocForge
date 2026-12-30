@@ -285,6 +285,7 @@ M0、M1 统一脚本已实现。M1 真实验收先按 [模型配置](docs/M1.md)
 | v1.2 | M0-01～10 | 本地通过 | [逐项证据](docs/M0.md) · 运行 `.\scripts\verify.ps1 -Stage M0`，`reports/M0/20261229T094204602246Z/` 下 16 项通过。真实模型缺配置，远端 CI 未执行 | M1-01 |
 | v1.3 | M1-01～12 | 真实模型本地通过 | [实现与证据](docs/M1.md) · `.\scripts\verify.ps1 -Stage M1 -ModelMode live`，`reports/M1/20261229T104058491552Z/` 下 17 项通过。Qwen2.5-1.5B 本机 CPU，T01～T03 通过。远端 CI 未执行 | M2-01 |
 | v1.4 | M2-01 | 本地通过 | [实现、限制和复验命令](docs/M2.md) · M1 模拟回归 reports/M1/20261230T000915869555Z/ 共 18 项通过。Office 单测 5 项通过，tests.m2_office 实测 D05 第 2 段、D03/D04 上海二档 500/450，结果见控制台。未运行远端 CI | M2-02 |
+| v1.5 | M0～M2-01 | 已接入远端 CI | [GitHub Actions 最新结果](https://github.com/7carry7/DocForge/actions/workflows/m0.yml?query=branch%3Amain) · Ubuntu 执行 M1 模拟回归和 M2-01 单测、上传发布验证。修复 Linux 端口复用并安装中文字体。真实模型基线仍以本地报告为准 | M2-02 |
 
 后续按“编号、状态、改动文件、执行命令、报告位置、遗留问题、下一项”记录。只有真实执行过的检查可以写成通过。
 
