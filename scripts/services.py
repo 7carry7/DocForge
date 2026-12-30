@@ -92,11 +92,16 @@ def load_accounts(space):
     return users, passwords
 
 
+def check_ports():
+    # create_server reuses TIME_WAIT sockets on POSIX but rejects active listeners.
+    for port in [8000, 8080, 5173]:
+        with socket.create_server(("127.0.0.1", port)):
+            pass
+
+
 @contextmanager
 def services(space, mode):
-    for port in [8000, 8080, 5173]:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
+    check_ports()
     if mode == "live" and not (
         env.get("MODEL_BASE_URL")
         and env.get("GENERATION_MODEL")

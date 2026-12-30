@@ -1,4 +1,3 @@
-import socket
 import subprocess
 import sys
 import time
@@ -6,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
-from scripts.services import stop_child
+from scripts.services import check_ports, stop_child
 
 commands = {
     "api": [sys.executable, "-m", "uvicorn", "ai.api.main:app", "--port", "8000"],
@@ -17,9 +16,7 @@ commands = {
 
 
 def smoke():
-    for port in (8000, 8080, 5173):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
+    check_ports()
     running = {}
     with TemporaryDirectory() as temp, httpx.Client(trust_env=False, timeout=4) as client:
         try:
