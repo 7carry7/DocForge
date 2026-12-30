@@ -118,7 +118,8 @@ class Builds {
     var r =
         c.row(
             "select j.*,j.lease>now(6)"
-                + " active,v.object_key,v.original_name,v.doc,v.pages,d.target,d.tenant_id "
+                + " active,v.object_key,v.original_name,v.valid_from,v.valid_until,v.revision_no,v.doc,v.pages,d.target,d.tenant_id"
+                + " "
                 + JOIN
                 + " where j.id=? and j.version_id=? and d.tenant_id like ? for update",
             job,
@@ -168,6 +169,12 @@ update build_job set stage='PARSING',progress=10,attempts=attempts+1,attempt=?,r
         url,
         "expiresAt",
         Instant.now().plusSeconds(90),
+        "revision",
+        r.get("revision_no"),
+        "validFrom",
+        Objects.toString(r.get("valid_from"), ""),
+        "validUntil",
+        Objects.toString(r.get("valid_until"), ""),
         "filename",
         r.get("original_name"));
   }

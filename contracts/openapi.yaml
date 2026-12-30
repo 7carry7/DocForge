@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DocForge
-  version: 0.2.0
+  version: 0.3.0
   description: Web 写请求统一携带 X-DocForge 头，值为 1。MCP 从 M3 实现。详情见 contracts/errors.md。
 security: [{session: []}]
 components:
@@ -16,6 +16,57 @@ components:
         application/json:
           schema: {$ref: './events/error.schema.json'}
 paths:
+  /api/jobs/{id}/retry:
+    post:
+      summary: 管理员重跑当前目标版本的失败或待复核任务
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '202': {description: 已重新入队}
+        default: {$ref: '#/components/responses/Error'}
+  /api/retrieval:
+    post:
+      summary: 检索当前会话可读的已发布内容，返回两路原始排名及融合次序
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 2000}
+                asOf: {type: string, format: date}
+                embedding: {type: string, description: 1024 个大端 float32 的 Base64 串，留空仅使用 BM25}
+      responses:
+        '200': {description: 授权候选数组}
+        default: {$ref: '#/components/responses/Error'}
+  /api/documents/{id}/vectors:
+    post:
+      summary: 管理员获取或补写当前已发布版本缺少的向量
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                updates:
+                  type: array
+                  minItems: 1
+                  maxItems: 8
+                  items:
+                    type: object
+                    required: [chunkId, attempt, embedding]
+                    properties:
+                      chunkId: {type: string, pattern: '^[a-f0-9]{64}$'}
+                      attempt: {type: string}
+                      embedding: {type: string, minLength: 5464, maxLength: 5464}
+      responses:
+        '200': {description: 下一批待编码内容，空数组表示完成}
+        default: {$ref: '#/components/responses/Error'}
   /api/auth/logout:
     post:
       summary: 注销当前会话
@@ -110,7 +161,7 @@ paths:
         required: true
         content:
           multipart/form-data:
-            schema: {"type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"},"audience":{"enum":["standard","all"],"default":"standard"},"knowledgeBaseId":{"type":"string","minLength":1},"documentId":{"type":"string","minLength":1}}}
+            schema: {"type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"},"validFrom":{"type":"string","format":"date"},"validUntil":{"type":"string","format":"date"},"revision":{"type":"integer","minimum":1},"audience":{"enum":["standard","all"],"default":"standard"},"knowledgeBaseId":{"type":"string","minLength":1},"documentId":{"type":"string","minLength":1}}}
       responses:
         '202':
           description: 已受理，返回任务 ID

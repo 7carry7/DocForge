@@ -1,6 +1,6 @@
 # DocForge
 
-管理员可上传 PDF、DOCX 和 XLSX。员工可在授权范围内提问，点击引用打开 PDF 对应页，或查看 Word 段落和 Excel 单元格位置。当前实现覆盖 M0、M1 和 [M2-01](docs/M2.md)。参见 [M1 演示与真实模型配置](docs/M1.md)、[开发计划](DocForge-开发计划.md) 和 [合成数据规格](DocForge-测试数据集设计.md)。
+管理员可上传 PDF、DOCX 和 XLSX。员工可在授权范围内提问，点击引用打开 PDF 对应页，或查看 Word 段落和 Excel 单元格位置。当前实现覆盖 M0、M1 和 [M2](docs/M2.md)。参见 [M1 演示与真实模型配置](docs/M1.md)、[开发计划](DocForge-开发计划.md) 和 [合成数据规格](DocForge-测试数据集设计.md)。
 
 ## 首次运行
 
@@ -17,6 +17,12 @@ npm ci --prefix web
 ```
 
 Linux 使用 .venv/bin/python 安装依赖。看到 DocForge ready 后打开 [本地工作台](http://127.0.0.1:5173)。用 .env.accounts 中的 A-admin 上传 D01，退出后用 A-001 提问「住宿费按什么规则报销」，点击引用可打开第 3 页。首次启动会生成各账号密码，勿提交或分享该文件。Ctrl+C 停止应用。
+
+## 扫描件和混合检索
+
+安装锁定依赖后，Worker 默认对缺少文本层的页面执行本地中文 OCR。管理员可筛选待复核任务、重跑失败页，并在上传时填写生效日、失效日（不含）和修订号。Word 和 Excel 使用解析得到的结构化原文预览。
+
+从仓库根目录运行 `pwsh -File scripts/bge.ps1` 可安装并校验量化检索模型。启动应用前设置 `$env:DF_STRATEGY='hybrid'`，也可以选择 `bm25` 或 `rerank`。未安装权重时默认使用 BM25。旧文档补向量、加工模型配置及 M2 验收见 [M2 说明](docs/M2.md)。
 
 ## 自动验收
 
@@ -62,4 +68,4 @@ docker compose --env-file .env -f infra/compose.yaml stop
 - 端口已占用时先用 doctor 和 `docker compose --env-file .env -f infra/compose.yaml ps` 确认归属。依赖启动后五个映射端口显示占用属正常。若 Java 降级，先检查 8000，再检查 8080 和 5173。
 - Docker 连接失败时检查 Desktop Linux 引擎和当前用户权限。ES 未就绪时检查容器内存及系统 vm.max_map_count。已有卷须沿用初始化时的 .env。不要把凭据、原始容器日志或测试输出提交到仓库。
 - fixtures 校验失败时查看报错 ID 和人工锚点，关闭正在打开的 Office 文件，移出额外文件后重新构建。业务日期按 Asia/Shanghai 解释，区间左闭右开。
-- 未来接口以 contracts/openapi.yaml 和 contracts/events 为准。日常回归仅使用 evals/dev.jsonl。每类前五题开发、后五题封存，正式验收前按数据集设计第 4 节冻结独立题库、语料、提示词和评分器。
+- 未来接口以 contracts/openapi.yaml 和 contracts/events 为准。M0 种子题在 evals/dev.jsonl，M2 检索对照使用 evals/m2-dev.jsonl。每类前五题开发、后五题封存，正式验收前按数据集设计第 4 节冻结独立题库、语料、提示词和评分器。

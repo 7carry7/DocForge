@@ -23,8 +23,9 @@ def stop_child(child):
         return
     # On Windows the venv launcher starts a second python.exe with inherited log handles.
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                       capture_output=True, timeout=15)
+        subprocess.run(
+            ["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, timeout=15
+        )
     else:
         child.terminate()
     try:
@@ -32,6 +33,8 @@ def stop_child(child):
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
+
+
 COMPOSE = ["docker", "compose", "--env-file", ".env", "-f", "infra/compose.yaml"]
 env = {**dotenv_values(".env"), **os.environ}
 
@@ -100,7 +103,7 @@ def check_ports():
 
 
 @contextmanager
-def services(space, mode):
+def services(space, mode, *, ocr=True, strategy=None):
     check_ports()
     if mode == "live" and not (
         env.get("MODEL_BASE_URL")
@@ -108,6 +111,17 @@ def services(space, mode):
         and int(env.get("MODEL_MAX_CALLS", 0)) > 0
     ):
         raise RuntimeError("Set MODEL_BASE_URL, GENERATION_MODEL and MODEL_MAX_CALLS for live mode")
+    strategy = (
+        strategy
+        or os.getenv("DF_STRATEGY")
+        or (
+            "hybrid"
+            if space == "local" and Path(".tools/bge/model_quantized.onnx").exists()
+            else "bm25"
+        )
+    )
+    if strategy not in ("bm25", "hybrid", "rerank"):
+        raise ValueError("Invalid retrieval strategy")
     users, accounts = load_accounts(space)
     worker, api, mq = (secrets.token_hex(32) for _ in range(3))
     mq_name = broker(space, mq)
@@ -133,11 +147,19 @@ def services(space, mode):
         ),
         "worker": (
             [PY, "-m", "ai.worker"],
-            dict(DF_SPACE=space, DF_WORKER_TOKEN=worker, DF_MQ_USER=mq_name, DF_MQ_PASSWORD=mq),
+            dict(
+                DF_SPACE=space,
+                DF_WORKER_TOKEN=worker,
+                DF_MQ_USER=mq_name,
+                DF_MQ_PASSWORD=mq,
+                DF_OCR="1" if ocr else "0",
+                DF_VECTOR="0" if strategy == "bm25" else "1",
+                DF_PROCESS_MODEL=os.getenv("DF_PROCESS_MODEL", ""),
+            ),
         ),
         "api": (
             [PY, "-m", "uvicorn", "ai.api.main:app", "--port", "8000", "--no-access-log"],
-            dict(**model, DF_AI_TOKEN=api, DF_MODE=mode),
+            dict(**model, DF_AI_TOKEN=api, DF_MODE=mode, DF_STRATEGY=strategy),
         ),
         "web": (
             ["node", "node_modules/vite/bin/vite.js"] + ([] if space == "local" else ["preview"]),
@@ -161,7 +183,10 @@ def services(space, mode):
                     if p.poll() is not None:
                         raise RuntimeError(key + " exited")
                 try:
-                    if httpx.get("http://127.0.0.1:5173/api/health", trust_env=False).status_code == 200:
+                    if (
+                        httpx.get("http://127.0.0.1:5173/api/health", trust_env=False).status_code
+                        == 200
+                    ):
                         break
                 except httpx.HTTPError:
                     pass
@@ -172,8 +197,12 @@ def services(space, mode):
             yield accounts, worker, api, running
         except Exception:
             for key in running:
-                for line in (Path(temp) / key).read_text("utf8", errors="replace").splitlines()[-100:]:
-                    if ("Caused by:" in line or "io.docforge." in line or "Error:" in line) and not any(
+                for line in (
+                    (Path(temp) / key).read_text("utf8", errors="replace").splitlines()[-100:]
+                ):
+                    if (
+                        "Caused by:" in line or "io.docforge." in line or "Error:" in line
+                    ) and not any(
                         token in line
                         for token in [worker, api, mq, env["DF_PASSWORD"], *accounts.values()]
                     ):

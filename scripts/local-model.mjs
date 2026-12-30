@@ -12,6 +12,21 @@ const grammar = await llama.createGrammarForJsonSchema({
   type: 'object',
   properties: { evidence: { type: 'integer' }, answer: { type: 'string' } },
 })
+const plans = {
+  split: await llama.createGrammarForJsonSchema({
+    type: 'object',
+    properties: {
+      strategy: { type: 'string', enum: ['rows', 'paragraph'] },
+      overlap: { type: 'integer' },
+    },
+    required: ['strategy', 'overlap'],
+  }),
+  review: await llama.createGrammarForJsonSchema({
+    type: 'object',
+    properties: { repair: { type: 'boolean' } },
+    required: ['repair'],
+  }),
+}
 let busy = false
 createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/chat/completions')
@@ -30,10 +45,14 @@ createServer(async (req, res) => {
       contextSequence: context.getSequence(),
       autoDisposeSequence: true,
     })
-    const content = await session.prompt(body.messages.at(-1).content, {
-      grammar,
+    const plan = Object.hasOwn(plans, body.task) ? plans[body.task] : null
+    const input = plan
+      ? body.messages.map((m) => m.content).join('\n')
+      : body.messages.at(-1).content
+    const content = await session.prompt(input, {
+      grammar: plan || grammar,
       temperature: 0,
-      maxTokens: Math.min(body.max_tokens, 200),
+      maxTokens: Math.min(body.max_tokens || 80, 200),
     })
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ choices: [{ message: { content } }] }))

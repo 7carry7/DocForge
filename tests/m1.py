@@ -144,6 +144,8 @@ def outage(admin, worker, doc):
             client.post(
                 "progress", json={**info, "stage": "FAILED", "progress": 70, "reason": "测试缺批"}
             ).raise_for_status()
+            assert client.post("complete", json={**info, "chunkIds": [chunk["chunkId"]],
+                                                  "digest": digest(chunk["chunkId"])}).status_code == 409
             row = admin.get("jobs/" + job).json()
             assert row["publishedVersion"] and row["publishedVersion"] != row["versionId"]
     finally:
@@ -159,7 +161,7 @@ def verify(out, mode):
     ):
         raise RuntimeError("Missing live model configuration or call budget")
     baseline = {"space": space, "model": model, "mode": mode, "mcp": "not wired in M1"}
-    with services(space, mode) as (accounts, worker, api, running), ExitStack() as stack:
+    with services(space, mode, ocr=False, strategy="bm25") as (accounts, worker, api, running), ExitStack() as stack:
         print("browser T01", flush=True)
         browser_env = {k: v for k, v in os.environ.items() if not k.startswith(("DF_", "MODEL_"))}
         subprocess.run(

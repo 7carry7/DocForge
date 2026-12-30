@@ -29,14 +29,19 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install -r ai/requirements.lock
           npm ci --prefix web
-      - shell: pwsh
-        run: ./scripts/verify.ps1 -Stage M1 -ModelMode mock
+      - name: Prepare and verify CPU models
+        shell: pwsh
+        run: |
+          ./scripts/bge.ps1
+          ./scripts/qwen.ps1 -Install -PrepareOnly
+      - name: Run cumulative M2 acceptance and retrieval comparison
+        shell: pwsh
+        run: ./scripts/verify.ps1 -Stage M2 -ModelMode mock
       - name: Verify M2-01 Office extraction and publication
         run: |
-          .venv/bin/python -m pytest -q ai/tests/test_office.py
           .venv/bin/python -m tests.m2_office
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: m1-mock-reports
-          path: reports/M1/
+          name: m2-regression-reports
+          path: reports/M2/

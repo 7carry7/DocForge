@@ -61,7 +61,7 @@ try {
   const job = await response.json()
   await page.reload()
   await byText('已发布').waitFor()
-  await page.locator('summary').click()
+  await page.locator('summary').filter({ hasText: job.title }).click()
   await page.getByText(job.jobId, { exact: false }).waitFor()
   await page.getByLabel('退出登录').click()
   await login('A-001')

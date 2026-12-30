@@ -5,9 +5,9 @@ import static io.docforge.Core.*;
 import io.minio.*;
 import jakarta.servlet.http.HttpSession;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.*;
 import java.util.zip.ZipInputStream;
-import java.io.IOException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -50,8 +50,34 @@ class Documents {
     return row;
   }
 
+  @PostMapping("/jobs/{job}/retry")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  Object retry(@PathVariable String job, HttpSession session) {
+    User user = c.current(session);
+    user.admin();
+    return c.tx.execute(
+        status -> {
+          var row =
+              c.row(
+                  JOB + " and j.id=? and d.target=v.id for update", user.tenant(), user.id(), job);
+          check(Set.of("FAILED", "NEEDS_REVIEW").contains(row.get("stage")), 409, "STALE_ATTEMPT");
+          c.db.update(
+              "update build_job set stage='QUEUED',progress=0,attempts=0,attempt=null,"
+                  + "lease=null,reason=null,trace=? where id=?",
+              id(),
+              job);
+          check(
+              c.db.update(
+                      "update outbox_event set delivered=false,available=now(6) where job=?", job)
+                  == 1,
+              409,
+              "STALE_ATTEMPT");
+          return job(job, session);
+        });
+  }
+
   private void normalize(Map<String, Object> row) {
-    row.put("retryable", "FAILED".equals(row.get("stage")));
+    row.put("retryable", Set.of("FAILED", "NEEDS_REVIEW").contains(row.get("stage")));
     if (row.get("reason") == null) row.remove("reason");
   }
 
@@ -62,6 +88,9 @@ class Documents {
       String group,
       String kb,
       String name,
+      String validFrom,
+      String validUntil,
+      int revision,
       String fingerprint,
       String digest) {}
 
@@ -88,10 +117,12 @@ class Documents {
     } catch (IOException | IllegalArgumentException e) {
       valid(false);
     }
-    valid(entries.contains("[Content_Types].xml") && entries.contains("_rels/.rels")
-        && entries.contains(word ? "word/document.xml" : "xl/workbook.xml"));
-    return "application/vnd.openxmlformats-officedocument." +
-        (word ? "wordprocessingml.document" : "spreadsheetml.sheet");
+    valid(
+        entries.contains("[Content_Types].xml")
+            && entries.contains("_rels/.rels")
+            && entries.contains(word ? "word/document.xml" : "xl/workbook.xml"));
+    return "application/vnd.openxmlformats-officedocument."
+        + (word ? "wordprocessingml.document" : "spreadsheetml.sheet");
   }
 
   @PostMapping("/documents")
@@ -101,20 +132,32 @@ class Documents {
       @RequestHeader("Idempotency-Key") String token,
       @RequestParam(required = false) String documentId,
       @RequestParam(required = false) String knowledgeBaseId,
+      @RequestParam(defaultValue = "") String validFrom,
+      @RequestParam(defaultValue = "") String validUntil,
+      @RequestParam(defaultValue = "1") int revision,
       @RequestParam(defaultValue = "standard") String audience,
       HttpSession session)
       throws Exception {
     User u = c.current(session);
     u.admin();
     String name = Objects.toString(file.getOriginalFilename(), "");
-    valid(
-        name.length() <= 240 && name.lastIndexOf('.') > 0 && !file.isEmpty());
+    valid(name.length() <= 240 && name.lastIndexOf('.') > 0 && !file.isEmpty());
     String group = u.audienceGroup(audience);
     check(file.getSize() <= 25L * 1024 * 1024, 413, "FILE_TOO_LARGE");
     byte[] bytes = file.getBytes();
     String ext = name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT);
     String mime = contentType(ext, bytes);
-    String sha = sha(bytes);
+    try {
+      if (!validFrom.isEmpty()) java.time.LocalDate.parse(validFrom);
+      if (!validUntil.isEmpty()) java.time.LocalDate.parse(validUntil);
+    } catch (java.time.DateTimeException ex) {
+      valid(false);
+    }
+    valid(revision > 0 && (validUntil.isEmpty() || validFrom.compareTo(validUntil) < 0));
+    String sha =
+        validFrom.isEmpty() && validUntil.isEmpty() && revision == 1
+            ? sha(bytes)
+            : hash(c.encode(List.of(sha(bytes), validFrom, validUntil, revision)));
     var input =
         new Upload(
             u,
@@ -123,6 +166,9 @@ class Documents {
             group,
             knowledgeBaseId,
             name,
+            validFrom,
+            validUntil,
+            revision,
             sha,
             hash(c.encode(Arrays.asList(documentId, knowledgeBaseId, name, sha, group))));
     if (documentId != null) c.readable(u, documentId);
@@ -179,13 +225,17 @@ class Documents {
         c.initializeAcl(u, doc, in.group());
       } else c.db.update("update document set target=? where id=?", version, doc);
       c.db.update(
-          "insert into document_version(id,doc,fingerprint,object_key,original_name)"
-              + " values(?,?,?,?,?)",
+          "insert into"
+              + " document_version(id,doc,fingerprint,object_key,original_name,valid_from,valid_until,revision_no)"
+              + " values(?,?,?,?,?,nullif(?,''),nullif(?,''),?)",
           version,
           doc,
           in.fingerprint(),
           object,
-          in.name());
+          in.name(),
+          in.validFrom(),
+          in.validUntil(),
+          in.revision());
       job = id();
       c.db.update("insert into build_job(id,version_id,trace) values(?,?,?)", job, version, id());
       c.db.update("insert into outbox_event(id,job) values(?,?)", id(), job);

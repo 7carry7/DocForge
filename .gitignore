@@ -4,6 +4,8 @@
 !.env.example
 __pycache__/
 .pytest_cache/
+.ocr-cache/
+.sealed/
 *.pyc
 node_modules/
 dist/

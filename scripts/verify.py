@@ -33,11 +33,13 @@ def run(name, cmd, depends=(), output=None, reason=None):
     try:
         result = subprocess.run(
             [shutil.which(cmd[0]) or cmd[0], *cmd[1:]],
-            timeout=600,
+            timeout=1200 if name == "m2-integration" else 600,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
         text = result.stdout.decode("utf8", "replace").strip()
+        if name == "m2-integration":
+            (out / "m2.log").write_text(text, "utf8")
         if result.returncode:
             print(text[-1800:], flush=True)
             entry.update(
@@ -109,9 +111,12 @@ run(
     ["second-start"],
     reason="Persistence check failed after restart",
 )
-if stage == "M1":
+if stage in ("M1", "M2"):
     run("m1-access", [py, "-m", "tests.m1_access"], ["java", "persistence"])
-    run("m1-unit", [py, "-m", "pytest", "-q", "ai/tests/test_m1.py", "--junitxml", out / "m1-unit.xml"])
+    run(
+        "m1-unit",
+        [py, "-m", "pytest", "-q", "ai/tests/test_m1.py", "--junitxml", out / "m1-unit.xml"],
+    )
     run(
         "m1-" + mode,
         [py, "-u", "-m", "tests.m1", out, mode],
@@ -120,6 +125,28 @@ if stage == "M1":
     )
     summary["liveAcceptance"] = mode == "live" and checks["m1-live"]["status"] == "passed"
     summary["baseline"] = "T01-T03.json"
+    if stage == "M2":
+        run(
+            "m2-unit",
+            [
+                py,
+                "-m",
+                "pytest",
+                "-q",
+                "ai/tests/test_office.py",
+                "ai/tests/test_m2.py",
+                "--junitxml",
+                out / "m2-unit.xml",
+            ],
+            ["fixtures-check"],
+        )
+        run(
+            "m2-integration",
+            [py, "-u", "-m", "tests.m2", out],
+            ["m1-" + mode, "m2-unit", "m1-access"],
+            reason="Check local Qwen/BGE files and M2 application logs",
+        )
+        summary["comparison"] = "retrieval-comparison.jsonl"
 else:
     summary["optional"] = {
         "liveInference": "See models-live.json. No mock result counts as live inference."

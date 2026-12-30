@@ -42,5 +42,5 @@ def test_openapi():
     assert len(spec["paths"]) >= 14
     for path, methods in spec["paths"].items():
         for method, op in methods.items():
-            status = "202" if (method, path) == ("post", "/api/documents") else "200"
+            status = "202" if method == "post" and path in ("/api/documents", "/api/jobs/{id}/retry") else "200"
             assert status in op["responses"], path

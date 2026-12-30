@@ -30,6 +30,7 @@ type Doc = {
   progress: number
   documentId: string
   jobId: string
+  retryable?: boolean
   reason?: string
   publishedVersion?: string
 }
@@ -56,6 +57,10 @@ const who = ref<User>(),
   password = ref(''),
   notice = ref(''),
   healthy = ref(false)
+const validFrom = ref(''),
+  validUntil = ref(''),
+  revision = ref(1)
+const reviewOnly = ref(false)
 const area = ref('chat'),
   docs = ref<Doc[]>([]),
   audience = ref('standard'),
@@ -100,6 +105,9 @@ function reset() {
   asking.value = false
   question.value = ''
   conversation.value = ''
+  reviewOnly.value = false
+  validFrom.value = validUntil.value = ''
+  revision.value = 1
 }
 async function refresh() {
   const token = epoch
@@ -136,6 +144,14 @@ async function logout() {
   notice.value = ''
   await api('/auth/logout', {})
 }
+async function retryJob(job: string) {
+  try {
+    await api('/jobs/' + job + '/retry', {})
+    await refresh()
+  } catch (e) {
+    showError(e)
+  }
+}
 async function upload(file?: File, doc?: string) {
   drag.value = false
   if (!admin.value || !file || uploading.value) return
@@ -145,6 +161,9 @@ async function upload(file?: File, doc?: string) {
     const form = new FormData()
     form.append('file', file)
     form.append('audience', audience.value)
+    form.append('validFrom', validFrom.value)
+    form.append('validUntil', validUntil.value)
+    form.append('revision', String(revision.value))
     if (doc) form.append('documentId', doc)
     await api('/documents', form, crypto.randomUUID())
     await refresh()
@@ -322,16 +341,10 @@ onUnmounted(() => {
           ><el-icon><Reading /></el-icon></i
         >DocForge
       </div>
-      <button
-        :class="{ on: area === 'chat' }"
-        @click="navigate('chat')"
-      >
+      <button :class="{ on: area === 'chat' }" @click="navigate('chat')">
         <el-icon><ChatLineRound /></el-icon>知识问答
       </button>
-      <button
-        :class="{ on: area === 'docs' }"
-        @click="navigate('docs')"
-      >
+      <button :class="{ on: area === 'docs' }" @click="navigate('docs')">
         <el-icon><Document /></el-icon>文档库
       </button>
       <section v-if="area === 'chat'">
@@ -369,6 +382,27 @@ onUnmounted(() => {
       <article v-if="area === 'docs'">
         <h1>知识文档</h1>
         <template v-if="admin">
+          <details>
+            <summary>生效区间与修订号</summary>
+            <p>适用于本次上传或修订，日期留空表示不限。</p>
+            <p>
+              生效日
+              <input aria-label="生效日" type="date" v-model="validFrom" />
+            </p>
+            <p>
+              失效日（不含）
+              <input aria-label="失效日" type="date" v-model="validUntil" />
+            </p>
+            <p>
+              修订号
+              <input
+                aria-label="修订号"
+                type="number"
+                min="1"
+                v-model="revision"
+              />
+            </p>
+          </details>
           <div class="audience">
             新文档可见范围
             <select v-model="audience">
@@ -393,14 +427,29 @@ onUnmounted(() => {
             @click="picker?.click()"
           >
             <el-icon><UploadFilled /></el-icon
-            ><b>{{ uploading ? '正在上传…' : '拖入 PDF、DOCX、XLSX 或点击上传' }}</b>
-            <small>单份最大 25 MiB · 扫描件需人工复核</small>
+            ><b>{{
+              uploading ? '正在上传…' : '拖入 PDF、DOCX、XLSX 或点击上传'
+            }}</b>
+            <small>单份最大 25 MiB · 扫描页自动识别</small>
           </button>
         </template>
         <p v-if="!docs.length">暂时没有可查看的文档。</p>
-        <details v-for="d in docs" :key="d.jobId">
+        <p v-if="admin && docs.length">
+          <label
+            ><input type="checkbox" v-model="reviewOnly" /> 仅看待复核（{{
+              docs.filter((d) => d.stage === 'NEEDS_REVIEW').length
+            }}）</label
+          >
+        </p>
+        <details
+          v-for="d in docs.filter(
+            (d) => !reviewOnly || d.stage === 'NEEDS_REVIEW',
+          )"
+          :key="d.jobId"
+        >
           <summary>
-            <em>{{ d.title.split('.').pop()?.toUpperCase() }}</em><span>{{ d.title }}</span
+            <em>{{ d.title.split('.').pop()?.toUpperCase() }}</em
+            ><span>{{ d.title }}</span
             ><b :class="{ green: d.stage === 'PUBLISHED' }">{{
               stages[d.stage]
             }}</b
@@ -411,6 +460,12 @@ onUnmounted(() => {
           <p v-if="d.publishedVersion && d.stage !== 'PUBLISHED'">
             问答仍使用上个已发布版本。
           </p>
+          <p v-if="admin && d.publishedVersion">
+            发布版本 {{ d.publishedVersion }}
+          </p>
+          <button v-if="admin && d.retryable" @click="retryJob(d.jobId)">
+            重新处理
+          </button>
           <label v-if="admin"
             >上传修订版<input
               type="file"
@@ -457,7 +512,6 @@ onUnmounted(() => {
               <button
                 v-if="turn.source"
                 class="citation"
-                :disabled="turn.source.location.kind === 'office'"
                 @click="preview(turn)"
               >
                 <strong
@@ -465,8 +519,17 @@ onUnmounted(() => {
                   >{{ turn.source.title }}</strong
                 >
                 <span>{{ turn.source.summary }}</span>
-                <b v-if="turn.source.location.kind === 'office'">{{ turn.source.location.heading }}</b>
-                <b v-else>查看原文 · 第 {{ turn.source.location.page }} 页 ↗</b>
+                <b
+                  v-if="
+                    ['xlsx', 'docx', 'office'].includes(
+                      turn.source.location.kind || '',
+                    )
+                  "
+                  >{{ turn.source.location.heading }}</b
+                >
+                <b v-else
+                  >查看原文 · 第 {{ turn.source.location.page }} 页 ↗</b
+                >
               </button>
             </template>
           </div>

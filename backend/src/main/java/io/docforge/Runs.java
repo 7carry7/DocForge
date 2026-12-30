@@ -161,7 +161,7 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
             required(body, "grantRef"));
     visible(owner != null);
     User user = c.user(owner);
-    var results = retrieve(user, run, required(body, "query"));
+    var results = retrieve(user, run, required(body, "query"), body);
     return of(
         "evidence",
         results,
@@ -169,9 +169,62 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
         results.stream().map(e -> e.get("evidenceId")).toList());
   }
 
-  private List<Map<String, String>> retrieve(User user, String run, String query) throws Exception {
-    var evidence = new ArrayList<Map<String, String>>();
-    for (var hit : index.search(user, query)) {
+  private List<JsonNode> ranked(User user, String query, JsonNode body) throws Exception {
+    java.time.LocalDate date = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+    if (body.hasNonNull("asOf")) {
+      try {
+        date = java.time.LocalDate.parse(required(body, "asOf"));
+      } catch (java.time.DateTimeException ex) {
+        valid(false);
+      }
+    }
+    valid(query.length() <= 2000);
+    var hits = index.search(user, query, body.path("embedding").asText(""), date);
+    for (var hit : hits) {
+      var doc =
+          c.scalar(
+              "select d.id from document d join document_version v on d.published=v.id "
+                  + "where v.id=? and v.published_attempt=? and d.tenant_id=?",
+              required(hit, "version"),
+              required(hit, "attempt"),
+              user.tenant());
+      visible(doc != null);
+      c.readable(user, doc);
+    }
+    return hits;
+  }
+
+  @PostMapping("/api/documents/{doc}/vectors")
+  Object backfill(@PathVariable String doc, HttpSession session, @RequestBody JsonNode body)
+      throws Exception {
+    return index.missing(c.current(session), doc, body.get("updates"));
+  }
+
+  @PostMapping("/api/retrieval")
+  Object inspect(HttpSession session, @RequestBody JsonNode body) throws Exception {
+    return ranked(c.current(session), required(body, "query"), body);
+  }
+
+  private List<Map<String, Object>> retrieve(User user, String run, String query, JsonNode body)
+      throws Exception {
+    var evidence = new ArrayList<Map<String, Object>>();
+    var hits = ranked(user, query, body);
+    c.db.update(
+        "replace into retrieval_trace(run_id,ranks) values(?,?)",
+        run,
+        c.encode(
+            hits.stream()
+                .map(
+                    h ->
+                        of(
+                            "id",
+                            required(h, "chunkId"),
+                            "bm25",
+                            h.path("bm25Rank").asInt(),
+                            "vector",
+                            h.path("vectorRank").asInt()))
+                .toList()));
+    for (var hit : hits.stream().limit(12).toList()) {
       String version = required(hit, "version");
       var doc =
           c.scalar(
@@ -188,15 +241,16 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
       String key = id(), text = required(hit, "text");
       c.db.update(
           """
-          insert into citation(id,run_id,version_id,page_no,heading,excerpt) values(?,?,?,?,?,?)
-          """,
+insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_location) values(?,?,?,?,?,?,?)
+""",
           key,
           run,
           version,
           loc.path("page").asInt(),
           required(loc, "heading"),
-          text);
-      evidence.add(of("evidenceId", key, "text", text));
+          text,
+          c.encode(loc));
+      evidence.add(of("evidenceId", key, "text", text, "location", loc));
     }
     return evidence;
   }
@@ -239,13 +293,24 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
         return;
       }
       finish(
-          user, run, answer.path("evidenceId").asText(""), answer.path("answer").asText(""), false);
+          user,
+          run,
+          answer.path("evidenceId").asText(""),
+          answer.path("answer").asText(""),
+          false,
+          answer.path("notice").asText(""));
     } catch (Problem e) {
       fail(run, "INVALID_CITATION");
     } catch (Exception e) {
       try {
-        var hits = retrieve(user, run, question);
-        finish(user, run, hits.isEmpty() ? "" : hits.get(0).get("evidenceId"), "", true);
+        var hits = retrieve(user, run, question, c.json.createObjectNode());
+        finish(
+            user,
+            run,
+            hits.isEmpty() ? "" : hits.get(0).get("evidenceId").toString(),
+            "",
+            true,
+            "");
       } catch (Exception unavailable) {
         fail(run, "UNAVAILABLE");
       }
@@ -256,7 +321,8 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
     return c.scalar("select id from agent_run where id=? and not terminal for update", run) != null;
   }
 
-  private void finish(User u, String run, String citation, String answer, boolean fallback) {
+  private void finish(
+      User u, String run, String citation, String answer, boolean fallback, String notice) {
     c.tx.executeWithoutResult(
         tx -> {
           if (!open(run)) return;
@@ -278,7 +344,12 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
             output = fallback ? "未生成答案，仅展示关键词检索原文。" : answer;
           } else {
             valid(answer.isEmpty());
-            output = fallback ? "未生成答案，未找到相关原文。" : "现有资料缺少依据，无法回答。";
+            output =
+                switch (notice) {
+                  case "NEED_TIER" -> "请提供适用的住宿档位，以便核对限额。";
+                  case "CONFLICT" -> "有效资料中的限额存在冲突，请先核实适用通知。";
+                  default -> fallback ? "未生成答案，未找到相关原文。" : "现有资料缺少依据，无法回答。";
+                };
           }
           c.db.update("insert into message values(?,'assistant',?)", run, output);
           append(run, seq++, "answer", of("text", output, "verified", true));
@@ -405,9 +476,11 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
         "title",
         r.get("title"),
         "location",
-        r.get("object_key").toString().endsWith(".pdf")
-            ? of("page", r.get("page_no"), "heading", r.get("heading"))
-            : of("heading", r.get("heading"), "kind", "office"));
+        r.get("source_location") != null
+            ? c.parse((String) r.get("source_location"))
+            : r.get("object_key").toString().endsWith(".pdf")
+                ? of("page", r.get("page_no"), "heading", r.get("heading"))
+                : of("heading", r.get("heading"), "kind", "office"));
   }
 
   @GetMapping(value = "/api/evidence/{evidence}/pdf", produces = MediaType.APPLICATION_PDF_VALUE)

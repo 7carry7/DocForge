@@ -9,6 +9,9 @@ import httpx
 import pika
 import pymupdf
 from .office import extract_office
+from .scan import read_pages
+from .quality import repair, parents, Review
+from ai.shared.retrieval import infer, MODEL
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
@@ -83,7 +86,11 @@ def work(event):
 
         try:
             # Never send service credentials to the signed object URL.
-            data = httpx.get(grant["fileGrant"], timeout=30, trust_env=False).raise_for_status().content
+            data = (
+                httpx.get(grant["fileGrant"], timeout=30, trust_env=False)
+                .raise_for_status()
+                .content
+            )
             if grant["filename"].lower().endswith((".docx", ".xlsx")):
                 chunks = extract_office(data, grant["filename"], event.versionId)
                 if not chunks:
@@ -96,22 +103,57 @@ def work(event):
                     if pdf.needs_pass or not 0 < len(pdf) <= 10000:
                         progress("FAILED", reason=grant["filename"] + "：无法读取 PDF")
                         return
-                    pages = []
-                    for page in pdf:
-                        text = page.get_text(sort=True).strip()
-                        if not text:
-                            progress(
-                                "NEEDS_REVIEW",
-                                reason=f"{grant['filename']} 第 {page.number+1} 页无有效正文，需人工复核",
-                            )
-                            return
-                        pages.append(text)
+                    pages, boxes, failed = read_pages(
+                        pdf, event.versionId, os.getenv("DF_OCR", "1") == "1"
+                    )
+                    if failed:
+                        missing = "、".join(f"第 {n} 页" for n in failed[:20])
+                        progress(
+                            "NEEDS_REVIEW",
+                            reason=f"{grant['filename']} {missing} 无有效正文，需人工复核",
+                        )
+                        return
                 progress("CHUNKING", 30, pages=len(pages))
+                changes = repair(pages)
                 chunks = split_pages(pages, event.versionId)
+                for number, change in changes.items():
+                    chunks = [c for c in chunks if c["location"]["page"] != number]
+                    rows = change.pop("rows")
+                    for idx,row in enumerate(rows):
+                        previous = rows[idx-1] if idx and change["overlap"] else ""
+                        text = change["header"] + " " + row
+                        chunks.append(
+                            dict(
+                                chunkId=digest(f"{event.versionId}:{number}:{len(chunks)}:{text}"),
+                                text=text,
+                                location=dict(
+                                    page=number, heading=change["header"], quality=change, previousRow=previous
+                                ),
+                            )
+                        )
+
+                for chunk in chunks:
+                    loc = chunk["location"]
+                    if loc["page"] in boxes:
+                        loc["boxes"] = [b for b in boxes[loc["page"]] if b["text"] in chunk["text"]]
+                        loc["kind"] = "scan"
                 progress("VALIDATING", 55)
                 if {x["location"]["page"] for x in chunks} != set(range(1, len(pages) + 1)):
                     progress("NEEDS_REVIEW", reason=grant["filename"] + "：正文定位缺失")
                     return
+            parents(chunks, event.versionId)
+            for chunk in chunks:
+                chunk["location"].update(
+                    source=grant["filename"],
+                    revision=grant["revision"],
+                    validFrom=grant["validFrom"],
+                    validUntil=grant["validUntil"],
+                )
+            if os.getenv("DF_VECTOR") == "1":
+                for chunk, embedding in zip(
+                    chunks, infer([c["text"] for c in chunks]), strict=True
+                ):
+                    chunk.update(embedding=embedding, model=MODEL)
             progress("INDEXING", 75)
             for start in range(0, len(chunks), 100):
                 batch = chunks[start : start + 100]
@@ -125,6 +167,8 @@ def work(event):
             client.post(
                 "complete", json={**info, "chunkIds": ids, "digest": digest(",".join(ids))}
             ).raise_for_status()
+        except Review as exc:
+            progress("NEEDS_REVIEW", reason=str(exc))
         except (pymupdf.FileDataError, ValueError):
             progress("FAILED", reason=grant["filename"] + "：文件格式无效或内容超限")
         except httpx.HTTPError as exc:
