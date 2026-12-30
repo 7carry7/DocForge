@@ -3,8 +3,8 @@ package io.docforge;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -13,7 +13,7 @@ class ContractsTest {
   @Test
   void sharedCases() throws Exception {
     var root = Path.of("../contracts");
-    var factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+    var factory = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
     var mapper = new ObjectMapper();
     var cases = Files.readAllLines(root.resolve("examples.jsonl"));
     assertFalse(cases.isEmpty());

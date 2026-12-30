@@ -50,7 +50,7 @@
       "enum": [
         "answer",
         "tool",
-        "abstain"
+        "abstain", "clarify"
       ]
     },
     "requiredEvidence": {

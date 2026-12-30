@@ -61,7 +61,7 @@ def work(event):
         timeout=20,
         trust_env=False,
     ) as client:
-        info = {"versionId": event.versionId, "jobId": event.jobId}
+        info = {"versionId": event.versionId, "jobId": event.jobId, "traceId": event.traceId}
         lease = client.post("claim", json=info)
         if lease.status_code in (404, 409):
             return

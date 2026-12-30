@@ -1,6 +1,6 @@
 # DocForge
 
-管理员可上传 PDF、DOCX 和 XLSX。员工可在授权范围内提问，点击引用打开 PDF 对应页，或查看 Word 段落和 Excel 单元格位置。当前实现覆盖 M0、M1 和 [M2](docs/M2.md)。参见 [M1 演示与真实模型配置](docs/M1.md)、[开发计划](DocForge-开发计划.md) 和 [合成数据规格](DocForge-测试数据集设计.md)。
+管理员可上传 PDF、DOCX 和 XLSX。员工可在授权范围内提问，点击引用打开 PDF 对应页，或查看 Word 段落和 Excel 单元格位置。当前实现覆盖 M0、M1、[M2](docs/M2.md)、[M3 差旅问答与试算](docs/M3.md) 和 [M4 可靠性与交付](docs/M4.md)。参见 [M1 演示与真实模型配置](docs/M1.md)、[开发计划](DocForge-开发计划.md) 和 [合成数据规格](DocForge-测试数据集设计.md)。
 
 ## 首次运行
 
@@ -24,6 +24,10 @@ Linux 使用 .venv/bin/python 安装依赖。看到 DocForge ready 后打开 [�
 
 从仓库根目录运行 `pwsh -File scripts/bge.ps1` 可安装并校验量化检索模型。启动应用前设置 `$env:DF_STRATEGY='hybrid'`，也可以选择 `bm25` 或 `rerank`。未安装权重时默认使用 BM25。旧文档补向量、加工模型配置及 M2 验收见 [M2 说明](docs/M2.md)。
 
+## 个人差旅试算
+
+[演示步骤和限制](docs/M3.md) 列出了 D01～D05 上传时需要填写的日期和修订号。A-001 可以先问「上海二档住宿限额」，再问「那我上个月去上海的两晚还能报多少」。业务时钟固定为 2026 年 6 月 15 日。每晚金额、已报费用和可执行规则都来自模拟业务库。
+
 ## 自动验收
 
 先关闭手动启动的四个应用进程。M1 需要 Chrome，默认通过 Playwright Core 启动无头浏览器。已安装 Edge 的机器可先执行 `$env:DF_BROWSER='msedge'`。
@@ -33,6 +37,8 @@ Linux 使用 .venv/bin/python 安装依赖。看到 DocForge ready 后打开 [�
 .\scripts\verify.ps1 -Stage M1 -ModelMode mock
 # 按 docs/M1.md 启动并配置真实模型后执行
 .\scripts\verify.ps1 -Stage M1 -ModelMode live
+# M3 先按 docs/M3.md 准备模型，关闭手动启动的模型服务
+.\scripts\verify.ps1 -Stage M3 -ModelMode live
 ```
 
 M1 累积执行 M0 的环境、构建、合成数据、契约、进程及容器持久化检查，然后运行浏览器和接口回归。验收会重启专用依赖并短暂停止测试队列，保留容器及卷。各阶段在 reports/阶段/UTC运行编号/ 下生成 summary.json，记录命令、代码基线、数据摘要和各项结果。必测项失败或跳过时返回非零。CI 在 push 和 PR 执行 M1 模拟验收。
@@ -48,6 +54,19 @@ M1 累积执行 M0 的环境、构建、合成数据、契约、进程及容器�
 ```
 
 生成器先在独立目录校验，再替换 fixtures/generated。manifest.json 的 files 是上传白名单，按场景选取其中的文件。禁止整目录上传、上传清单、业务种子或评测题。跨次构建比较 contentDigest，单次校验同时检查文件 SHA-256。D06 人工核对原文在 fixtures/generators/templates.py 的 SCAN，源稿只存在内存。B01～B04 位于 fixtures/spec/business。固定时钟由 documents.yaml 提供。
+
+## M4 故障回归与复演
+
+[60 题评测、压测与限制](docs/M4-results.md) · [运行和恢复手册](docs/M4.md)
+
+按 [M3](docs/M3.md) 准备本地权重。以下命令应生成 faults.json、spans.jsonl、scorecard.md 和 load.json。mock 仅检查功能，不计真实模型性能。真实验收改用 live，耗时较长。常规运行不访问封存题。
+
+```powershell
+.venv/Scripts/python.exe -m pip install --target .tools/m4 -r infra/observe-requirements.txt
+pwsh -File scripts/verify.ps1 -Stage M4 -ModelMode mock
+```
+
+在 reports/M4 最新目录查 summary.json 的 failed、skipped，再对照 [恢复手册、观测命令与五分钟演示](docs/M4.md)。
 
 ## 仅启动依赖
 

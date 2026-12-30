@@ -150,6 +150,7 @@ class Core implements ApplicationRunner, WebMvcConfigurer {
           encode(u.get("groups")),
           encoder.encode(required(passwords, name)));
     }
+    if (System.getenv("DF_BUSINESS") != null) Travel.seed(this);
   }
 
   record User(String id, String tenant, String name, String role) {
@@ -231,6 +232,8 @@ class Core implements ApplicationRunner, WebMvcConfigurer {
         new HandlerInterceptor() {
           public boolean preHandle(
               HttpServletRequest req, HttpServletResponse res, Object handler) {
+            if (req.getRequestURI().startsWith("/mcp"))
+              service(req.getHeader("Authorization"), false);
             res.setHeader("Cache-Control", "no-store");
             res.setHeader("X-Content-Type-Options", "nosniff");
             if (!Set.of("GET", "HEAD").contains(req.getMethod())

@@ -62,8 +62,9 @@ class Documents {
                   JOB + " and j.id=? and d.target=v.id for update", user.tenant(), user.id(), job);
           check(Set.of("FAILED", "NEEDS_REVIEW").contains(row.get("stage")), 409, "STALE_ATTEMPT");
           c.db.update(
-              "update build_job set stage='QUEUED',progress=0,attempts=0,attempt=null,"
-                  + "lease=null,reason=null,trace=? where id=?",
+              "update build_job set"
+                  + " stage='QUEUED',queued_at=now(6),claimed_at=null,finished_at=null,progress=0,attempts=0,attempt=null,lease=null,reason=null,trace=?"
+                  + " where id=?",
               id(),
               job);
           check(
@@ -194,6 +195,12 @@ class Documents {
 
   private String register(Upload in, String object) {
     User u = in.user();
+    visible(
+        c.scalar(
+                "select object_key from object_cleanup where object_key=? and not cleaned for"
+                    + " update",
+                object)
+            != null);
     String kb = c.defaultKnowledgeBase(u);
     var replay = c.replay(u.id(), "upload", in.token(), in.digest());
     if (replay != null) return replay;
@@ -252,12 +259,15 @@ class Documents {
   }
 
   @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60000)
+  @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
   void cleanup() throws Exception {
     for (String key :
         c.db.queryForList(
             """
 select object_key from object_cleanup where not cleaned and created<now()-interval 1 hour
-and object_key like ? limit 50
+and object_key like ? and not exists
+(select 1 from document_version v where v.object_key=object_cleanup.object_key)
+limit 50 for update skip locked
 """,
             String.class,
             c.space + "/%")) {

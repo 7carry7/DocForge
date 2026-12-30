@@ -102,7 +102,8 @@ class Builds {
       return;
     }
     c.db.update(
-        "update build_job set stage='QUEUED',reason=?,lease=null,attempt=null,progress=0 where"
+        "update build_job set"
+            + " stage='QUEUED',queued_at=now(6),reason=?,lease=null,attempt=null,progress=0 where"
             + " id=?",
         reason,
         job);
@@ -145,11 +146,18 @@ class Builds {
     valid(job.equals(required(body, "jobId")));
     boolean initial = !body.has("attemptId");
     var r = lock(auth, job, body, initial);
+    if (initial && body.has("traceId")) {
+      check(required(body, "traceId").equals(r.get("trace")), 409, "STALE_ATTEMPT");
+      check(
+          c.scalar("select id from outbox_event where job=? and available<=now(6)", job) != null,
+          409,
+          "RETRY_PENDING");
+    }
     String attempt = initial ? id() : required(body, "attemptId");
     if (initial)
       c.db.update(
           """
-update build_job set stage='PARSING',progress=10,attempts=attempts+1,attempt=?,reason=null where id=?
+update build_job set stage='PARSING',claimed_at=now(6),progress=10,attempts=attempts+1,attempt=?,reason=null where id=?
 """,
           attempt,
           job);
@@ -289,7 +297,10 @@ update build_job set stage='PARSING',progress=10,attempts=attempts+1,attempt=?,r
     c.db.update("update document_version set published_attempt=? where id=?", attempt, version);
     c.db.update(
         "update document set published=? where id=? and target=?", version, r.get("doc"), version);
-    c.db.update("update build_job set stage='PUBLISHED',progress=100,lease=null where id=?", job);
+    c.db.update(
+        "update build_job set stage='PUBLISHED',finished_at=now(6),progress=100,lease=null where"
+            + " id=?",
+        job);
     return Map.of("stage", "PUBLISHED");
   }
 }

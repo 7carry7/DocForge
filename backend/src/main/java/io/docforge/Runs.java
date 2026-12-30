@@ -22,13 +22,44 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 class Runs {
   private final Core c;
+  private final ConcurrentMap<String, CompletableFuture<?>> pending = new ConcurrentHashMap<>();
+  private int failures;
+  private Instant resume = Instant.MIN;
+
+  private synchronized boolean available() {
+    return Instant.now().isAfter(resume);
+  }
+
+  private synchronized void health(boolean ok) {
+    if (ok) {
+      failures = 0;
+      resume = Instant.MIN;
+    } else if (++failures >= 3) {
+      resume = Instant.now().plusSeconds(10);
+      failures = 0;
+    }
+  }
+
+  @PostMapping("/api/runs/{run}/cancel")
+  @Transactional
+  Object cancel(@PathVariable String run, HttpSession session) {
+    var user = c.current(session);
+    visible(
+        c.scalar("select r.id " + OWNER + " where r.id=? and cv.actor=? for update", run, user.id())
+            != null);
+    fail(run, "CANCELLED");
+    var request = pending.remove(run);
+    if (request != null) request.cancel(true);
+    return of("terminal", true);
+  }
+
   private final SearchIndex index;
   private final HttpClient http = HttpClient.newHttpClient();
   private static final String OWNER =
       """
       from agent_run r join conversation cv on cv.id=r.conversation_id
       """;
-  private static final String CITATIONS =
+  static final String CITATIONS =
       """
       from citation e join document_version v on e.version_id=v.id
       join document d on d.id=v.doc join document_acl a on a.doc=d.id
@@ -57,15 +88,25 @@ class Runs {
   }
 
   private boolean authorized(User u, String run) {
-    var owner = c.scalar("select cv.actor " + OWNER + " where r.id=? and cv.actor=?", run, u.id());
-    if (owner == null) return false;
-    var selected = c.scalar("select count(*) from citation where run_id=? and selected", run);
-    return selected.equals(
-        c.scalar(
-            "select count(*) " + CITATIONS + " and r.id=? and e.selected",
+    // One database snapshot: publishing a citation between two counts must not
+    // look like a revocation and silently close a stream before its terminal event.
+    return c.scalar(
+            """
+select r.id from agent_run r join conversation cv on cv.id=r.conversation_id
+where r.id=? and cv.actor=?
+and (not exists(select 1 from run_event where run_id=r.id and kind='business')
+  or exists(select 1 from travel_profile where actor=cv.actor and tenant_id=? and tools='self'))
+and not exists(
+  select 1 from citation e where e.run_id=r.id and e.selected and not exists(
+    select 1 from document_version v join document d on d.id=v.doc
+    join document_acl a on a.doc=d.id where v.id=e.version_id and d.published=v.id
+    and d.tenant_id=? and a.actor=cv.actor))
+""",
+            run,
             u.id(),
             u.tenant(),
-            run));
+            u.tenant())
+        != null;
   }
 
   @GetMapping("/api/conversations/{conversation}")
@@ -111,6 +152,7 @@ join message m on r.id=m.run_id where m.author='user' and conversation_id=? orde
     var result =
         c.tx.execute(
             status -> {
+              c.row("select id from member_account where id=? for update", user.id());
               c.row(
                   "select id from conversation where id=? and actor=? for update",
                   conversation,
@@ -123,6 +165,14 @@ join message m on r.id=m.run_id where m.author='user' and conversation_id=? orde
                     prior,
                     "traceId",
                     c.scalar("select trace from agent_run where id=?", prior));
+              check(
+                  Integer.parseInt(
+                          c.scalar(
+                              "select count(*) " + OWNER + " where cv.actor=? and not terminal",
+                              user.id()))
+                      < 5,
+                  429,
+                  "TOO_MANY_RUNS");
               c.db.update(
                   """
                   insert into agent_run(id,conversation_id,trace,grant_ref,deadline)
@@ -135,7 +185,7 @@ join message m on r.id=m.run_id where m.author='user' and conversation_id=? orde
               c.db.update("insert into message values(?,'user',?)", run, question);
               c.db.update(
                   "insert into request_key values(?,?,?,?,?)", user.id(), op, token, digest, run);
-              append(run, 1, "progress", of("stage", "search"));
+              append(run, 1, "progress", of("stage", "route"));
               return of("runId", run, "traceId", trace);
             });
     if (run.equals(result.get("runId")))
@@ -255,6 +305,16 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
     return evidence;
   }
 
+  private String previous(String run) {
+    return Objects.toString(
+        c.scalar(
+            "select m.body from agent_run r join agent_run p on p.conversation_id=r.conversation_id"
+                + " and p.created<r.created join message m on m.run_id=p.id where r.id=? and"
+                + " m.author='user' order by p.created desc limit 1",
+            run),
+        "");
+  }
+
   private void execute(User user, String run, String trace, String grant, String question) {
     var body =
         of(
@@ -267,7 +327,7 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
             "question",
             question,
             "context",
-            of("language", "zh"),
+            of("language", "zh", "previous", previous(run)),
             "deadline",
             Instant.now().plusSeconds(55).toString());
     try {
@@ -278,8 +338,30 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
               .header("Content-Type", "application/json")
               .POST(HttpRequest.BodyPublishers.ofString(c.encode(body)))
               .build();
-      var response = http.send(req, HttpResponse.BodyHandlers.ofString());
-      if (response.statusCode() != 200) throw new java.io.IOException();
+      if (!available()) throw new java.io.IOException();
+      var request = http.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+      pending.put(run, request);
+      HttpResponse<String> response;
+      try {
+        if (!open(run)) {
+          request.cancel(true);
+          return;
+        }
+        response = request.get(53, TimeUnit.SECONDS);
+        if (response.statusCode() != 200) throw new java.io.IOException();
+        health(true);
+      } catch (CancellationException cancelled) {
+        return;
+      } catch (Exception failure) {
+        request.cancel(true);
+        // JDK HttpClient may wrap cancellation in an ExecutionException.
+        if (!pending.remove(run, request) || !open(run)) return;
+        health(false);
+        throw failure;
+      } finally {
+        pending.remove(run, request);
+      }
+
       String data =
           response
               .body()
@@ -288,6 +370,8 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
               .reduce((a, b) -> b)
               .orElseThrow();
       var answer = c.parse(data.substring(6));
+      if (answer.has("timeline"))
+        c.db.update("insert into agent_trace values(?,?)", run, c.encode(answer.get("timeline")));
       if (answer.has("error")) {
         fail(run, "INVALID_CITATION");
         return;
@@ -298,19 +382,34 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
           answer.path("evidenceId").asText(""),
           answer.path("answer").asText(""),
           false,
-          answer.path("notice").asText(""));
+          answer.path("notice").asText(""),
+          answer);
     } catch (Problem e) {
       fail(run, "INVALID_CITATION");
     } catch (Exception e) {
       try {
-        var hits = retrieve(user, run, question, c.json.createObjectNode());
+        if (!open(run)) return;
+        var meta = c.json.createObjectNode();
+        var date =
+            java.util.regex.Pattern.compile("(20[0-9]{2})[-年]([0-9]{1,2})[-月]([0-9]{1,2})")
+                .matcher(question);
+        if (date.find())
+          meta.put(
+              "asOf",
+              LocalDate.of(
+                      Integer.parseInt(date.group(1)),
+                      Integer.parseInt(date.group(2)),
+                      Integer.parseInt(date.group(3)))
+                  .toString());
+        var hits = retrieve(user, run, question, meta);
         finish(
             user,
             run,
             hits.isEmpty() ? "" : hits.get(0).get("evidenceId").toString(),
             "",
             true,
-            "");
+            "",
+            c.json.createObjectNode());
       } catch (Exception unavailable) {
         fail(run, "UNAVAILABLE");
       }
@@ -322,15 +421,62 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
   }
 
   private void finish(
-      User u, String run, String citation, String answer, boolean fallback, String notice) {
+      User u,
+      String run,
+      String citation,
+      String answer,
+      boolean fallback,
+      String notice,
+      JsonNode result) {
     c.tx.executeWithoutResult(
         tx -> {
           if (!open(run)) return;
           visible(c.scalar("select id from agent_run where id=? and deadline>now(6)", run) != null);
-          int seq = 2;
+          int seq = nextSeq(run);
           String output;
           if (fallback) append(run, seq++, "degraded", of("reason", "GENERATION_UNAVAILABLE"));
-          if (!citation.isEmpty()) {
+          for (var reason : result.path("timeline").path("degraded"))
+            if (Set.of("VECTOR_UNAVAILABLE", "RERANK_UNAVAILABLE", "TOOL_UNAVAILABLE")
+                .contains(reason.asText()))
+              append(run, seq++, "degraded", of("reason", reason.asText()));
+          if (result.has("callId")) {
+            visible(
+                c.scalar(
+                        "select actor from travel_profile where actor=? and tenant_id=? and"
+                            + " tools='self' for update",
+                        u.id(),
+                        u.tenant())
+                    != null);
+            var row =
+                c.row(
+                    "select t.tool,s.body from tool_call t join tool_result s on t.id=s.id where"
+                        + " t.run_id=? and t.id=? and t.status='OK'",
+                    run,
+                    required(result, "callId"));
+            var data = c.parse(row.get("body").toString());
+            var record = data.path("record");
+            boolean estimate = "estimate_lodging".equals(row.get("tool"));
+            valid(estimate || "list_my_claims".equals(row.get("tool")));
+            if (estimate) valid(record.path("refs").size() >= 3);
+            for (var ref : record.path("refs")) {
+              String key = ref.asText();
+              visible(
+                  c.scalar(
+                          "select e.id " + CITATIONS + " and r.id=? and e.id=? for update",
+                          u.id(),
+                          u.tenant(),
+                          run,
+                          key)
+                      != null);
+              c.db.update("update citation set selected=true where id=?", key);
+              append(run, seq++, "citation", of("evidenceId", key));
+            }
+            append(run, seq++, "business", data);
+            output =
+                estimate
+                    ? "按本人行程逐晚核算，预计还可报 " + money(record, "remaining") + " 元。"
+                    : "该行程住宿已报销 " + money(record, "reimbursed") + " 元。";
+          } else if (!citation.isEmpty()) {
             String source =
                 c.scalar(
                     "select e.excerpt " + CITATIONS + " and r.id=? and e.id=? for update",
@@ -341,11 +487,15 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
             verifyCitation(source, answer, fallback);
             c.db.update("update citation set selected=true where id=?", citation);
             append(run, seq++, "citation", of("evidenceId", citation));
-            output = fallback ? "未生成答案，仅展示关键词检索原文。" : answer;
+            if (Set.of("NO_RULE", "TOOL_UNAVAILABLE", "MULTIPLE", "NO_TRIP", "NEED_TIER")
+                .contains(notice)) output = noticeText(notice) + " " + answer;
+            else output = fallback ? "未生成答案，仅展示关键词检索原文。" : answer;
           } else {
             valid(answer.isEmpty());
             output =
                 switch (notice) {
+                  case "HELLO" -> "你好！可以查询差旅制度、本人行程和住宿报销余额。";
+                  case "NO_RULE", "TOOL_UNAVAILABLE", "MULTIPLE", "NO_TRIP" -> noticeText(notice);
                   case "NEED_TIER" -> "请提供适用的住宿档位，以便核对限额。";
                   case "CONFLICT" -> "有效资料中的限额存在冲突，请先核实适用通知。";
                   default -> fallback ? "未生成答案，未找到相关原文。" : "现有资料缺少依据，无法回答。";
@@ -354,8 +504,22 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
           c.db.update("insert into message values(?,'assistant',?)", run, output);
           append(run, seq++, "answer", of("text", output, "verified", true));
           append(run, seq, "done", of());
-          c.db.update("update agent_run set terminal=true where id=?", run);
+          c.db.update("update agent_run set terminal=true,finished_at=now(6) where id=?", run);
         });
+  }
+
+  private String money(JsonNode record, String field) {
+    return record.get(field).decimalValue().stripTrailingZeros().toPlainString();
+  }
+
+  private String noticeText(String notice) {
+    return switch (notice) {
+      case "MULTIPLE" -> "查到多笔行程，请提供行程编号或入住日期。";
+      case "NO_TRIP" -> "未找到匹配的本人行程，请确认日期和城市。";
+      case "NO_RULE" -> "缺少唯一有效的规则或制度依据，无法试算个人金额。";
+      case "NEED_TIER" -> "请确认职级或住宿档位。";
+      default -> "暂时无法核实个人记录，请稍后重试。";
+    };
   }
 
   static void verifyCitation(String source, String answer, boolean fallback) {
@@ -373,18 +537,18 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
           if (!open(run)) return;
           append(
               run,
-              2,
+              nextSeq(run),
               "error",
               of(
                   "code",
                   code,
                   "message",
-                  "本次无法核实，请重试。",
+                  "CANCELLED".equals(code) ? "已取消。" : "本次无法核实，请重试。",
                   "retryable",
-                  true,
+                  !"CANCELLED".equals(code),
                   "traceId",
                   c.scalar("select trace from agent_run where id=?", run)));
-          c.db.update("update agent_run set terminal=true where id=?", run);
+          c.db.update("update agent_run set terminal=true,finished_at=now(6) where id=?", run);
         });
   }
 
@@ -397,6 +561,29 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
                 + " where not r.terminal and deadline<=now(6) and cv.actor like ?",
             String.class,
             c.space + "-%")) fail(run, "TIMEOUT");
+  }
+
+  private int nextSeq(String run) {
+    return Integer.parseInt(c.scalar("select max(seq)+1 from run_event where run_id=?", run));
+  }
+
+  @PostMapping("/internal/runs/progress")
+  @Transactional
+  void progress(@RequestHeader("Authorization") String auth, @RequestBody JsonNode body) {
+    c.service(auth, false);
+    String run = required(body, "runId"), stage = required(body, "stage");
+    valid(Set.of("plan", "parallel", "records", "estimate").contains(stage));
+    visible(
+        c.scalar(
+                "select id from agent_run where id=? and trace=? and grant_ref=? and not terminal"
+                    + " and deadline>now(6) for update",
+                run,
+                required(body, "traceId"),
+                required(body, "grantRef"))
+            != null);
+    int seq = nextSeq(run);
+    valid(seq <= 4);
+    append(run, seq, "progress", of("stage", stage));
   }
 
   private void append(String run, int seq, String kind, Object data) {
@@ -419,6 +606,12 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
         .stream()
         .map(c::parse)
         .toList();
+  }
+
+  @GetMapping("/api/runs/{run}/access")
+  Object access(@PathVariable String run, HttpSession session) {
+    visible(authorized(c.current(session), run));
+    return of("allowed", true);
   }
 
   @GetMapping(value = "/api/runs/{run}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

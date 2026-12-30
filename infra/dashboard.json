@@ -1,0 +1,92 @@
+{
+  "title": "DocForge · 阶段耗时",
+  "uid": "docforge",
+  "schemaVersion": 40,
+  "refresh": "10s",
+  "time": {
+    "from": "now-5m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "阶段平均耗时",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "docforge"
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "docforge_stage_seconds_sum / docforge_stage_seconds_count",
+          "legendFormat": "{{stage}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "调用次数",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "docforge"
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "docforge_stage_seconds_count",
+          "legendFormat": "{{stage}}",
+          "instant": true
+        }
+      ]
+    }
+  ]
+}

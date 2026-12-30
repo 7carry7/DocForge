@@ -1,4 +1,6 @@
 import base64
+import threading
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -34,7 +36,20 @@ def infer(inputs, rank=False):
             "input_ids": np.asarray([t.ids for t in tokens], dtype=np.int64),
             "attention_mask": np.asarray([t.attention_mask for t in tokens], dtype=np.int64),
         }
-        for row in model.run(None, data)[0]:
+        import onnxruntime as ort
+
+        options = ort.RunOptions()
+        timer = threading.Timer(
+            float(os.getenv("DF_INFERENCE_TIMEOUT", "8")),
+            setattr,
+            args=(options, "terminate", True),
+        )
+        timer.start()
+        try:
+            output = model.run(None, data, options)[0]
+        finally:
+            timer.cancel()
+        for row in output:
             if rank:
                 yield float(row[0])
             else:
@@ -78,7 +93,7 @@ def select(query, items, strategy, budget=2400):
     selected = []
     for item in pool[:5]:
         parent = item.get("location", {}).get("parentText", "")
-        if previous := item.get("location",{}).get("previousRow"):
+        if previous := item.get("location", {}).get("previousRow"):
             parent = previous + "\n" + parent
         if parent and item["text"] in parent and len(parent) <= budget:
             item = dict(item, context=parent)

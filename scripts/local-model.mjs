@@ -13,6 +13,13 @@ const grammar = await llama.createGrammarForJsonSchema({
   properties: { evidence: { type: 'integer' }, answer: { type: 'string' } },
 })
 const plans = {
+  supervise: await llama.createGrammarForJsonSchema({
+    type: 'object',
+    properties: {
+      plan: { type: 'string', enum: ['policy+records>estimate', 'records'] },
+    },
+    required: ['plan'],
+  }),
   split: await llama.createGrammarForJsonSchema({
     type: 'object',
     properties: {
@@ -41,8 +48,10 @@ createServer(async (req, res) => {
       if (data.length > 16000) throw new Error()
     }
     const body = JSON.parse(data)
+    const sequence = context.getSequence()
+    const initial = sequence.tokenMeter.getState()
     session = new LlamaChatSession({
-      contextSequence: context.getSequence(),
+      contextSequence: sequence,
       autoDisposeSequence: true,
     })
     const plan = Object.hasOwn(plans, body.task) ? plans[body.task] : null
@@ -55,7 +64,8 @@ createServer(async (req, res) => {
       maxTokens: Math.min(body.max_tokens || 80, 200),
     })
     res.setHeader('Content-Type', 'application/json')
-    res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    const used = sequence.tokenMeter.diff(initial)
+    res.end(JSON.stringify({ usage: { prompt_tokens: used.usedInputTokens, completion_tokens: used.usedOutputTokens }, choices: [{ message: { content } }] }))
   } catch (error) {
     console.error(error.name)
     res.writeHead(500).end()

@@ -43,14 +43,33 @@ type Evidence = {
 type Frame = {
   seq: number
   type: string
-  data: { evidenceId: string; text: string; message: string }
+  data: {
+    reason?: string
+    evidenceId: string
+    text: string
+    message: string
+    stage: string
+    at: string
+    record: {
+      trip: string
+      reimbursed: number
+      claims: { claim_id: string }[]
+      nights: {
+        dayOfStay: string
+        city: string
+        paid: number
+        cap?: number
+        allowed?: number
+      }[]
+    }
+  }
 }
 type Turn = {
   runId: string
   question: string
   restricted?: boolean
   events: Frame[]
-  source?: Evidence
+  sources?: Record<string, Evidence>
 }
 const who = ref<User>(),
   login = ref(''),
@@ -78,6 +97,13 @@ const admin = computed(() => who.value?.role === 'admin')
 const published = computed(
   () => docs.value.filter((d) => d.publishedVersion).length,
 )
+const runStages: Record<string, string> = {
+  route: '正在识别问题',
+  plan: '正在规划查询',
+  parallel: '正在并行核对制度和本人记录',
+  records: '正在查询本人差旅记录',
+  estimate: '正在按入住日期逐晚试算',
+}
 const stages: Record<string, string> = {
   QUEUED: '排队中',
   PARSING: '解析中',
@@ -186,10 +212,11 @@ function scroll() {
 }
 async function source(turn: Turn, id: string) {
   try {
-    turn.source = await api('/evidence/' + id)
+    const item = await api('/evidence/' + id)
+    ;(turn.sources ??= {})[id] = item
   } catch {
     turn.restricted = true
-    turn.source = undefined
+    turn.sources = undefined
     viewer.value = undefined
   }
 }
@@ -200,6 +227,7 @@ function listen(turn: Turn) {
   for (const type of [
     'progress',
     'citation',
+    'business',
     'answer',
     'degraded',
     'done',
@@ -238,8 +266,8 @@ async function open(id: string) {
   turns.value = rows
   for (const turn of turns.value) {
     if (turn.restricted) continue
-    const citation = turn.events.find((e) => e.type === 'citation')
-    if (citation) await source(turn, citation.data.evidenceId)
+    for (const f of turn.events)
+      if (f.type === 'citation') await source(turn, f.data.evidenceId)
     if (!turn.events.some((e) => ['done', 'error'].includes(e.type)))
       listen(turn)
   }
@@ -270,18 +298,37 @@ async function ask() {
     showError(e)
   }
 }
-async function preview(turn: Turn) {
-  if (!turn.source) return
-  await source(turn, turn.source.evidenceId)
-  viewer.value = turn.source
+async function cancel(turn: Turn) {
+  try {
+    await api('/runs/' + turn.runId + '/cancel', {})
+  } catch (e) {
+    showError(e)
+  }
+}
+async function preview(turn: Turn, id: string) {
+  await source(turn, id)
+  viewer.value = turn.sources?.[id]
 }
 async function poll() {
   if (!who.value) return
   try {
     if (area.value === 'docs') await refresh()
     else
-      for (const turn of turns.value)
-        if (turn.source) await source(turn, turn.source.evidenceId)
+      for (const turn of turns.value) {
+        if (turn.restricted) continue
+        if (turn.events.some((f) => f.type === 'business')) {
+          try {
+            await api('/runs/' + turn.runId + '/access')
+          } catch {
+            turn.restricted = true
+            turn.sources = undefined
+            turn.events = []
+            viewer.value = undefined
+            continue
+          }
+        }
+        for (const id of Object.keys(turn.sources || {})) await source(turn, id)
+      }
   } catch (e) {
     showError(e)
   }
@@ -499,37 +546,82 @@ onUnmounted(() => {
                   ><el-icon><Reading /></el-icon></i
                 >DocForge</strong
               >
-              <p v-if="turn.events.length < 2">正在检索授权文档…</p>
+              <button v-if="asking && !turn.events.some(e => ['done','error'].includes(e.type))"
+                type="button" @click="cancel(turn)">停止回答</button>
+              <small v-if="!turn.events.some((e) => e.type === 'error')">
+                {{
+                  turn.events
+                    .filter((e) => e.type === 'progress')
+                    .map((e) => runStages[e.data.stage])
+                    .filter(Boolean)
+                    .join(' · ')
+                    .replaceAll(
+                      '正在',
+                      turn.events.some((e) => e.type === 'done') ? '' : '正在',
+                    )
+                }}
+              </small>
               <template v-for="f in turn.events" :key="f.seq">
+                <details v-if="f.type === 'business'" class="receipt" open>
+                  <summary>
+                    本人行程 {{ f.data.record.trip }} · 住宿明细
+                  </summary>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>入住夜</th>
+                        <th>实付</th>
+                        <th>限额</th>
+                        <th>可计入</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="n in f.data.record.nights" :key="n.dayOfStay">
+                        <td>{{ n.city }} {{ n.dayOfStay }}</td>
+                        <td>{{ n.paid }}</td>
+                        <td>{{ n.cap ?? '—' }}</td>
+                        <td>{{ n.allowed ?? '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div>
+                    住宿已报 {{ f.data.record.reimbursed }} 元 ·
+                    {{ f.data.record.claims.map((c) => c.claim_id).join('、') }}
+                  </div>
+                  <small
+                    >查询于 {{ new Date(f.data.at).toLocaleString() }} ·
+                    金额单位为元</small
+                  >
+                </details>
                 <p v-if="f.type === 'answer'" class="answer">
                   {{ f.data.text }}
                 </p>
                 <p role="alert" v-if="f.type === 'error'">
                   {{ f.data.message }}
                 </p>
-                <small v-if="f.type === 'degraded'">生成服务暂不可用</small>
+                <small v-if="f.type === 'degraded'">{{
+                  f.data.reason === 'VECTOR_UNAVAILABLE' ? '向量检索不可用，已使用关键词检索' :
+                  f.data.reason === 'RERANK_UNAVAILABLE' ? '重排不可用，已保留融合顺序' :
+                  f.data.reason === 'TOOL_UNAVAILABLE' ? '个人记录暂不可用' : '生成服务暂不可用'
+                }}</small>
               </template>
               <button
-                v-if="turn.source"
+                v-for="doc in turn.sources"
+                :key="doc.evidenceId"
                 class="citation"
-                @click="preview(turn)"
+                @click="preview(turn, doc.evidenceId)"
               >
                 <strong
-                  ><el-icon><Document /></el-icon
-                  >{{ turn.source.title }}</strong
+                  ><el-icon><Document /></el-icon>{{ doc.title }}</strong
                 >
-                <span>{{ turn.source.summary }}</span>
+                <span>{{ doc.summary }}</span>
                 <b
                   v-if="
-                    ['xlsx', 'docx', 'office'].includes(
-                      turn.source.location.kind || '',
-                    )
+                    ['xlsx', 'docx', 'office'].includes(doc.location.kind || '')
                   "
-                  >{{ turn.source.location.heading }}</b
+                  >{{ doc.location.heading }}</b
                 >
-                <b v-else
-                  >查看原文 · 第 {{ turn.source.location.page }} 页 ↗</b
-                >
+                <b v-else>查看原文 · 第 {{ doc.location.page }} 页 ↗</b>
               </button>
             </template>
           </div>

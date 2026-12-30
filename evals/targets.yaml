@@ -1,0 +1,28 @@
+version: m3-v1
+clock: '2026-06-15T10:00:00+08:00'
+generation: Qwen2.5-1.5B-Instruct-Q4_K_M
+generation_sha256: 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
+embedding: Xenova/bge-m3@4de13258:int8
+strategy: hybrid
+retrieval: {bm25: 20, dense: 20, fused: 12, final: 5}
+prompts: {supervisor: travel-v1, answer: extract-v1}
+budgets: {supplement: 1, replan: 1, tools: 4, mcp_timeout_seconds: 5}
+sealed:
+  retrieval: {count: 20, mean_recall_at_5_min: 0.80}
+  supported_citations_min: 0.90
+  tool: {count: 5, correct_min: 4}
+  abstain: {count: 5, correct_min: 5}
+  empty_denominator: 无有效样本
+  unauthorized_max: 0
+  unsupported_estimates_max: 0
+latency_p95_seconds: {simple: 30, tools: 45}
+fixtures_digest: ab67ad44e968ee8a56f579c61046fb7cdbab2b09315b72436f5685cfd4fb4dd3
+sha256:
+  evals/m2-dev.jsonl: 5adbe9eb39f64280df2e04c32bd7cf2314532123cefba4f49e27f347c1dd899c
+  evals/m2-manifest.jsonl: 32cd514c7c5675849eda4e805882691eab85c0a7255b73d84259e8ac3a0311c1
+  evals/m3-dev.jsonl: e59c47d1decae17b6c53e17da402aeba3566c8a8366db45061085a0845776742
+  evals/m3-manifest.jsonl: de22f2156ee12e13adb8cdf487345ed148434003a9be319390bfa7253226be25
+  fixtures/spec/business/claims.json: cb41d03823d0577ea9d8fc6195642bdbf758a858a5876c50e11dd98b52e658b3
+  fixtures/spec/business/identities.json: 096bad2b39005db6d4f4752dab170bd01b4ed002d9668c2685b9ce35324909bc
+  fixtures/spec/business/rules.json: bfd975d984ae8cee408c82bf869d20cc6d27175317631c08b1d87f657db39492
+  fixtures/spec/business/trips.json: 1c9046c27d7b95a7f2df31a7b4f5c5c45aeedc289b033d6b26644cf2c8242f8d

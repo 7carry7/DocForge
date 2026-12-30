@@ -23,6 +23,7 @@ export async function api(
       403: '无操作权限',
       404: '资料已更新或访问权限已变更',
       409: '请求冲突，请刷新后再试',
+      429: '同时运行的问题过多，请稍后重试',
       413: '文件不能超过 25 MiB',
     }
     throw new Error(messages[response.status] || '服务暂不可用，请稍后重试')

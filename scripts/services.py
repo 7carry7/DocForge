@@ -103,7 +103,7 @@ def check_ports():
 
 
 @contextmanager
-def services(space, mode, *, ocr=True, strategy=None):
+def services(space, mode, *, ocr=True, strategy=None, configure=None, inspect_logs=None):
     check_ports()
     if mode == "live" and not (
         env.get("MODEL_BASE_URL")
@@ -123,6 +123,28 @@ def services(space, mode, *, ocr=True, strategy=None):
     if strategy not in ("bm25", "hybrid", "rerank"):
         raise ValueError("Invalid retrieval strategy")
     users, accounts = load_accounts(space)
+    import hashlib
+    import yaml
+
+    business = {
+        k: json.loads(Path(f"fixtures/spec/business/{k}.json").read_text("utf8"))
+        for k in ("trips", "claims", "rules")
+    }
+    business["documents"] = {}
+    for d in yaml.safe_load(Path("fixtures/spec/documents.yaml").read_text("utf8"))["documents"][
+        :5
+    ]:
+        path = Path("fixtures/generated") / d["path"]
+        if path.exists():
+            data = [
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+                d["from"],
+                d["until"] or "",
+                d["revision"],
+            ]
+            business["documents"][d["fixtureId"]] = hashlib.sha256(
+                json.dumps(data, separators=(",", ":")).encode()
+            ).hexdigest()
     worker, api, mq = (secrets.token_hex(32) for _ in range(3))
     mq_name = broker(space, mq)
     base = {
@@ -142,6 +164,7 @@ def services(space, mode, *, ocr=True, strategy=None):
                 DF_WORKER_TOKEN=worker,
                 DF_AI_TOKEN=api,
                 DF_IDENTITIES=json.dumps(users),
+                DF_BUSINESS=json.dumps(business),
                 DF_ACCOUNTS=json.dumps(accounts),
             ),
         ),
@@ -159,13 +182,21 @@ def services(space, mode, *, ocr=True, strategy=None):
         ),
         "api": (
             [PY, "-m", "uvicorn", "ai.api.main:app", "--port", "8000", "--no-access-log"],
-            dict(**model, DF_AI_TOKEN=api, DF_MODE=mode, DF_STRATEGY=strategy),
+            dict(
+                **model,
+                DF_AI_TOKEN=api,
+                DF_MODE=mode,
+                DF_STRATEGY=strategy,
+                DF_INFERENCE_TIMEOUT=env.get("DF_INFERENCE_TIMEOUT", "8"),
+            ),
         ),
         "web": (
             ["node", "node_modules/vite/bin/vite.js"] + ([] if space == "local" else ["preview"]),
             {},
         ),
     }
+    if configure:
+        configure(commands)
     running = {}
     with TemporaryDirectory() as temp:
         try:
@@ -195,6 +226,8 @@ def services(space, mode, *, ocr=True, strategy=None):
                 raise RuntimeError("service readiness timed out")
             print("DocForge ready http://127.0.0.1:5173", flush=True)
             yield accounts, worker, api, running
+            if inspect_logs:
+                inspect_logs(Path(temp), [worker, api, mq, env["DF_PASSWORD"], *accounts.values()])
         except Exception:
             for key in running:
                 for line in (

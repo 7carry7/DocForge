@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: DocForge
+    type: file
+    options:
+      path: /var/lib/docforge

@@ -431,3 +431,29 @@ canvas {
     margin-bottom: 14px;
   }
 }
+
+.receipt {
+  margin: 12px 0;
+  padding: 16px;
+  background: #f1f7f6;
+  border-radius: 10px;
+  overflow: auto;
+}
+.receipt summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.receipt table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  margin: 12px 0;
+}
+.receipt td,
+.receipt th {
+  padding: 6px;
+  border-bottom: 1px solid #dae6e4;
+}
+.receipt :is(td, th):first-child {
+  text-align: left;
+}

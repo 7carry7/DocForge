@@ -111,7 +111,7 @@ Java 校验会话归属和知识库访问权，将问题、经授权的会话上
 | Web → Java | `POST /api/documents`、`GET /api/jobs/{id}` | 返回文档、版本、任务 ID，查询阶段与错误原因 |
 | Java → Worker | RabbitMQ 事件 `document.build.requested` | 传任务 ID、版本和追踪 ID，原件不进队列 |
 | Worker → Java | `PUT /internal/jobs/{id}/batches/{batch}`、`POST /internal/jobs/{id}/complete` | 批次幂等，完成回调只申请发布，Java 执行校验 |
-| Web → Java | `POST /api/conversations/{id}/runs`、`GET /api/runs/{id}/events` | 返回 runId，SSE 推送进度、已校验答案、引用、结束或错误 |
+| Web → Java | `POST /api/conversations/{id}/runs`、`GET /api/runs/{id}/events`、`POST /api/runs/{id}/cancel` | 返回 runId，SSE 推送进度、已校验答案、引用、结束或错误 |
 | Java → Python | `POST /internal/runs/stream` | HTTP 流式传输，传递 requestId、授权上下文引用、问题和截止时间 |
 | Python → Java | `POST /internal/search`、`/mcp` | 前者返回授权候选，后者执行白名单工具。内部服务认证与用户授权分别校验 |
 | Web → Java | `GET /api/evidence/{id}` | 按当前权限打开对应版本和原文位置 |

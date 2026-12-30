@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "runId",
+    "seq",
+    "type",
+    "data"
+  ],
+  "properties": {
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "const": "business"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "callId",
+        "at",
+        "record"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "callId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "record": {
+          "type": "object",
+          "required": [
+            "trip",
+            "nights",
+            "claims",
+            "reimbursed"
+          ],
+          "properties": {
+            "nights": {
+              "type": "array",
+              "minItems": 1
+            },
+            "claims": {
+              "type": "array"
+            },
+            "trip": {
+              "type": "string"
+            },
+            "reimbursed": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
