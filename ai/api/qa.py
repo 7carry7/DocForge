@@ -1,6 +1,6 @@
+from contextlib import nullcontext
 import json
 import re
-from ai.shared.retrieval import select
 import os
 import threading
 import time
@@ -10,6 +10,14 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+from ai.shared.retrieval import select
+from ai.api import breakers, scheduling
+from ai.api.joint import joint
+from ai.api.multihop import multihop
+from ai.api.routing import bridge
+from ai.api.phrasing import concepts, focus
+
 
 router = APIRouter()
 _lock = threading.Lock()
@@ -104,41 +112,103 @@ def generate(question, items, timeout, usage=None):
 
 
 def complete(prompt, timeout, task="answer", usage=None):
-    global _calls
-    with _lock:
-        if _calls >= int(os.getenv("MODEL_MAX_CALLS", "0")) or len(prompt) > int(
-            os.getenv("MODEL_MAX_INPUT", "512")
-        ):
-            raise HTTPException(503)
-        _calls += 1
+    if len(prompt) > int(os.getenv("MODEL_MAX_INPUT", "512")):
+        raise HTTPException(424)
+    provider = os.getenv("MODEL_PROVIDER", "default")
+    backup = provider == "deepseek" and os.getenv("MODEL_FALLBACK") == "ollama"
+    end = time.monotonic() + timeout
+    charged = False
+
+    def dispatch(name, deadline, local):
+        lane = scheduling.lanes.get(name, scheduling.lanes["default"])
+        circuit = breakers.models.get((name, task))
+        if circuit:
+            circuit.check()
+        with lane.acquire(deadline) as (active, waited):
+            if usage is not None and name in scheduling.clients:
+                usage.setdefault("dispatch", []).append(
+                    dict(provider=name, active=active, waitMs=waited)
+                )
+
+            def send():
+                nonlocal charged
+                global _calls
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise scheduling.Busy("model queue deadline")
+                if not charged:
+                    with _lock:
+                        if _calls >= int(os.getenv("MODEL_MAX_CALLS", "0")):
+                            raise HTTPException(424)
+                        _calls += 1
+                        charged = True
+                return invoke(name, prompt, remaining, task, usage, local)
+
+            return circuit.call(send) if circuit else send()
+
+    try:
+        return dispatch(provider, min(end, time.monotonic() + 12) if backup else end, False)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        if not backup or end <= time.monotonic():
+            raise
+        if usage is not None:
+            usage["fallbackReason"] = type(exc).__name__
+        return dispatch("ollama", end, True)
+
+
+def invoke(provider, prompt, timeout, task, usage, backup):
+    base = "http://127.0.0.1:11434" if backup else os.environ["MODEL_BASE_URL"].rstrip("/")
     headers = {}
-    if token := os.getenv("MODEL_API_KEY"):
+    if provider != "ollama" and (token := os.getenv("MODEL_API_KEY")):
         headers["Authorization"] = "Bearer " + token
-    with httpx.Client(
-        timeout=min(float(os.getenv("MODEL_TIMEOUT", "10")), timeout), trust_env=False
-    ) as client:
+    body = {
+        "model": "qwen3:4b" if backup else os.environ["GENERATION_MODEL"],
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if provider == "ollama":
+        body.update(
+            stream=False, think=False, format="json", options={"temperature": 0, "num_predict": 200}
+        )
+    else:
+        body.update(temperature=0, max_tokens=200, response_format={"type": "json_object"})
+        if provider == "deepseek":
+            body["thinking"] = {"type": "disabled"}
+        elif task != "answer":
+            body["task"] = task
+    limit = min(float(os.getenv("MODEL_TIMEOUT", "10")), timeout)
+    pooled = scheduling.clients.get(provider)
+    with nullcontext(pooled) if pooled else httpx.Client(timeout=limit, trust_env=False) as client:
         response = client.post(
-            os.environ["MODEL_BASE_URL"].rstrip("/") + "/chat/completions",
+            base + ("/api/chat" if provider == "ollama" else "/chat/completions"),
             headers=headers,
-            json={
-                "model": os.environ["GENERATION_MODEL"],
-                **({"task": task} if task != "answer" else {}),
-                "temperature": 0,
-                "max_tokens": 200,
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-            },
+            json=body,
+            **({"timeout": limit} if pooled else {}),
         )
         payload = response.raise_for_status().json()
+        if provider == "ollama":
+            payload = {
+                "choices": [payload],
+                "usage": {
+                    "prompt_tokens": payload.get("prompt_eval_count"),
+                    "completion_tokens": payload.get("eval_count"),
+                },
+            }
         if usage is not None:
             for key in ("prompt_tokens", "completion_tokens"):
                 if type(payload.get("usage", {}).get(key)) is int:
                     usage[key] = payload["usage"][key]
         raw = payload["choices"][0]["message"]["content"]
     try:
-        return json.loads(raw)
+        result = json.loads(raw)
     except ValueError:
         return None
+    if provider in ("deepseek", "ollama") and task == "answer" and isinstance(result, dict):
+        # Some providers mirror the bracketed source label as a JSON array.
+        # verified() still checks the integer, source range and exact excerpt.
+        label = result.get("evidence")
+        if isinstance(label, list) and len(label) == 1:
+            result["evidence"] = label[0]
+    return result
 
 
 @router.post("/internal/runs/stream")
@@ -164,23 +234,51 @@ def stream(run: Run, authorization: str = Header()):
         timeout=8,
         headers={"Authorization": authorization},
     ) as client:
-        result = run_graph(run, client)
+        try:
+            result = run_graph(run, client)
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            # A dependency failed while the Python gateway itself remains reachable.
+            raise HTTPException(424, "dependency unavailable") from exc
+        timeline = result.get("timeline", {})
+        if dispatches := timeline.get("tokens", {}).pop("dispatch", None):
+            timeline["dispatch"] = dispatches
+        reason = timeline.get("tokens", {}).pop("fallbackReason", None)
+        if timeline.get("plannerUnavailable"):
+            timeline["provider"] = "unavailable"
+        elif reason:
+            timeline["degraded"].append("LOCAL_MODEL")
+            timeline["fallbackReason"] = reason
+            timeline["provider"] = "ollama"
+        elif timeline.get("modelCalls"):
+            timeline["provider"] = os.getenv("MODEL_PROVIDER", "default")
     frame = "event: result\ndata: " + json.dumps(result, ensure_ascii=False) + "\n\n"
     return StreamingResponse(iter([frame]), media_type="text/event-stream")
 
 
 def simple(run, search, strategy, count, timeline=None):
+    combined = joint(run.question, search, timeline if timeline is not None else {})
+    if combined is not None:
+        return combined
+    if timeline is not None:
+        combined = multihop(run, search, complete, timeline)
+        if combined is not None:
+            return combined
     date = re.search(r"(20\d{2})[-年](\d{1,2})[-月](\d{1,2})", run.question)
     metadata = {"asOf": "%04d-%02d-%02d" % tuple(map(int, date.groups()))} if date else {}
     if not date:
         short = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日", run.question)
         if short:
             metadata["asOf"] = "%04d-%02d-%02d" % (datetime.now().year, *map(int, short.groups()))
-    items = search(rewrite(run.question), metadata.get("asOf"))
+    words = concepts(run.question)
+    query = rewrite(run.question)
+    if words:
+        query += " " + " ".join(words)
+    items = search(query, metadata.get("asOf"))
+    original_hits = items
     # Dense retrieval always has neighbours. A shared generic word such as
     # 报销 alone does not support an answer about an unrelated benefit.
     terms = re.sub(r"公司|员工|报销|每年|多少|提供|有几天|什么|的|吗|[，。？? ]", " ", run.question)
-    if not any(
+    if not words and not any(
         token[i : i + 2] in item["text"]
         for token in terms.split()
         for i in range(len(token) - 1)
@@ -189,7 +287,11 @@ def simple(run, search, strategy, count, timeline=None):
         return {}
     decision = clarification(run.question, items)
     before = time.perf_counter()
-    items = select(run.question, items, strategy)
+    if words:
+        items = focus(items, words)
+        if not items:
+            return {}
+    items = select(query if words else run.question, items, strategy)
     if timeline is not None and strategy == "rerank":
         timeline["durationsMs"]["rerank"] = round((time.perf_counter() - before) * 1000, 3)
         if items and "rerank" not in items[0]:
@@ -201,7 +303,10 @@ def simple(run, search, strategy, count, timeline=None):
                 timeline["durationsMs"]["rerank"],
             ]
         )
+    # Java waits 53 s for the Python result on a 60 s run. Leave room for SSE.
     remaining = (run.deadline - datetime.now(timezone.utc)).total_seconds()
+    if os.getenv("DF_MODE") == "live":
+        remaining -= 8
     if remaining <= 0:
         raise HTTPException(408)
     # One grounded clause per answer in M1. Prefer a concrete calculation over a general scope clause.
@@ -222,13 +327,23 @@ def simple(run, search, strategy, count, timeline=None):
             ),
             reverse=True,
         )
+    question = run.question
+    if words:
+        question += "（相关术语：" + "、".join(words) + "）"
+        items = [dict(item, context="") for item in items[:3]]
+        while len(items) > 1 and sum(len(i["text"]) + 10 for i in items) + len(
+            question
+        ) + 180 > int(os.getenv("MODEL_MAX_INPUT", "512")):
+            items.pop()
+    else:
+        items = items[:1]
     if not decision and items and os.getenv("DF_MODE") == "live":
         count()
     before = time.perf_counter()
     result = (
         {"notice": decision}
         if decision
-        else generate(run.question, items[:1], remaining, (timeline or {}).get("tokens"))
+        else generate(question, items, remaining, (timeline or {}).get("tokens"))
     )
     if timeline and timeline["modelCalls"]:
         timeline["durationsMs"]["model"] = round((time.perf_counter() - before) * 1000, 3)
@@ -239,4 +354,25 @@ def simple(run, search, strategy, count, timeline=None):
                 timeline["durationsMs"]["model"],
             ]
         )
+    if (
+        result == {}
+        and timeline is not None
+        and not metadata
+        and not words
+        and os.getenv("DF_MODE") == "live"
+        and timeline["modelCalls"] == 1
+        and timeline["searches"] == 1
+        and not timeline["degraded"]
+    ):
+        clues = bridge(run.question, original_hits)
+        if clues:
+            timeline["secondaryRoute"] = True
+            # Reuse the authorized first result set; retain the three-search cap.
+            first = iter([original_hits])
+
+            def resume(q):
+                cached = next(first, None)
+                return cached if cached is not None else search(q)
+
+            return multihop(run, resume, complete, timeline, clues=clues) or {}
     return result

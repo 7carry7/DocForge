@@ -602,6 +602,7 @@ onUnmounted(() => {
                 <small v-if="f.type === 'degraded'">{{
                   f.data.reason === 'VECTOR_UNAVAILABLE' ? '向量检索不可用，已使用关键词检索' :
                   f.data.reason === 'RERANK_UNAVAILABLE' ? '重排不可用，已保留融合顺序' :
+                  f.data.reason === 'LOCAL_MODEL' ? '主模型暂不可用，已切换至本地 Qwen3-4B' :
                   f.data.reason === 'TOOL_UNAVAILABLE' ? '个人记录暂不可用' : '生成服务暂不可用'
                 }}</small>
               </template>

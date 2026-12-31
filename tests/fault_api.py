@@ -29,7 +29,7 @@ def inference(inputs, rank=False):
 
 def model(*args, **kwargs):
     if fault() == "model":
-        raise HTTPException(503)
+        raise httpx.ReadTimeout("model")
     if fault() == "citation":
         return dict(evidenceId="untrusted", answer="999999")
     return generate(*args, **kwargs)

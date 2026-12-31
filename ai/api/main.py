@@ -1,7 +1,16 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from .scheduling import pools
 from .qa import router
 
-app = FastAPI(title="DocForge AI")
+
+@asynccontextmanager
+async def lifespan(app):
+    with pools():
+        yield
+
+
+app = FastAPI(title="DocForge AI", lifespan=lifespan)
 app.include_router(router)
 
 

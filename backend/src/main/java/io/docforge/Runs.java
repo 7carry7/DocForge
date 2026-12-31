@@ -59,6 +59,9 @@ class Runs {
       """
       from agent_run r join conversation cv on cv.id=r.conversation_id
       """;
+  // finish() owns the run row exclusively. Read document versions and ACLs
+  // FOR SHARE through commit so concurrent foreign-key checks stay compatible.
+  // Only the selected citation itself needs an exclusive UPDATE.
   static final String CITATIONS =
       """
       from citation e join document_version v on e.version_id=v.id
@@ -348,7 +351,10 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
           return;
         }
         response = request.get(53, TimeUnit.SECONDS);
-        if (response.statusCode() != 200) throw new java.io.IOException();
+        if (response.statusCode() != 200) {
+          if (response.statusCode() == 503) health(false);
+          throw new java.io.IOException();
+        }
         health(true);
       } catch (CancellationException cancelled) {
         return;
@@ -356,7 +362,9 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
         request.cancel(true);
         // JDK HttpClient may wrap cancellation in an ExecutionException.
         if (!pending.remove(run, request) || !open(run)) return;
-        health(false);
+        // Downstream HTTP failures are scoped by Python. Only loss of the
+        // transport itself contributes to the gateway breaker.
+        if (failure.getCause() instanceof java.net.ConnectException) health(false);
         throw failure;
       } finally {
         pending.remove(run, request);
@@ -436,7 +444,8 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
           String output;
           if (fallback) append(run, seq++, "degraded", of("reason", "GENERATION_UNAVAILABLE"));
           for (var reason : result.path("timeline").path("degraded"))
-            if (Set.of("VECTOR_UNAVAILABLE", "RERANK_UNAVAILABLE", "TOOL_UNAVAILABLE")
+            if (Set.of(
+                    "VECTOR_UNAVAILABLE", "RERANK_UNAVAILABLE", "TOOL_UNAVAILABLE", "LOCAL_MODEL")
                 .contains(reason.asText()))
               append(run, seq++, "degraded", of("reason", reason.asText()));
           if (result.has("callId")) {
@@ -462,7 +471,7 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
               String key = ref.asText();
               visible(
                   c.scalar(
-                          "select e.id " + CITATIONS + " and r.id=? and e.id=? for update",
+                          "select e.id " + CITATIONS + " and r.id=? and e.id=? for share",
                           u.id(),
                           u.tenant(),
                           run,
@@ -476,10 +485,82 @@ insert into citation(id,run_id,version_id,page_no,heading,excerpt,source_locatio
                 estimate
                     ? "按本人行程逐晚核算，预计还可报 " + money(record, "remaining") + " 元。"
                     : "该行程住宿已报销 " + money(record, "reimbursed") + " 元。";
+          } else if (result.has("proof")) {
+            var refs = result.path("proof");
+            valid(
+                refs.isArray()
+                    && refs.size() >= 2
+                    && refs.size() <= 3
+                    && citation.isEmpty()
+                    && answer.isEmpty()
+                    && !fallback);
+            var sources = new ArrayList<EvidenceChain.Source>();
+            var keys = new LinkedHashSet<String>();
+            var day = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+            for (var ref : refs) {
+              var key = required(ref, "evidenceId");
+              valid(keys.add(key));
+              var row =
+                  c.row(
+                      "select d.id as doc_id,e.excerpt "
+                          + CITATIONS
+                          + " and r.id=? and e.id=? and (v.valid_from is null or v.valid_from<=?)"
+                          + " and (v.valid_until is null or v.valid_until>?) for share",
+                      u.id(),
+                      u.tenant(),
+                      run,
+                      key,
+                      day,
+                      day);
+              String quote = required(ref, "quote");
+              verifyCitation(row.get("excerpt").toString(), quote, false);
+              sources.add(new EvidenceChain.Source(row.get("doc_id").toString(), quote));
+            }
+            output = EvidenceChain.render(required(result, "mode"), sources, result.path("links"));
+            for (var key : keys) {
+              c.db.update("update citation set selected=true where id=?", key);
+              append(run, seq++, "citation", of("evidenceId", key));
+            }
+          } else if (result.has("joint")) {
+            var refs = result.path("joint");
+            valid(refs.isArray() && refs.size() == 2 && answer.isEmpty() && citation.isEmpty());
+            var sources = new JointEvidence.Source[2];
+            var dates = new LocalDate[2];
+            var seen = new HashSet<String>();
+            for (int i = 0; i < 2; i++) {
+              String key = required(refs.get(i), "evidenceId");
+              valid(seen.add(key));
+              dates[i] = LocalDate.parse(required(refs.get(i), "date"));
+              var row =
+                  c.row(
+                      "select e.excerpt,v.id,e.source_location "
+                          + CITATIONS
+                          + " and r.id=? and e.id=? and (v.valid_from is null or v.valid_from<=?)"
+                          + " and (v.valid_until is null or v.valid_until>?) for share",
+                      u.id(),
+                      u.tenant(),
+                      run,
+                      key,
+                      dates[i],
+                      dates[i]);
+              sources[i] =
+                  new JointEvidence.Source(
+                      row.get("excerpt").toString(),
+                      c.parse(row.get("source_location").toString()));
+              c.db.update("update citation set selected=true where id=?", key);
+              append(run, seq++, "citation", of("evidenceId", key));
+            }
+            output =
+                JointEvidence.render(
+                    c.scalar("select body from message where run_id=? and author='user'", run),
+                    sources[0],
+                    sources[1],
+                    dates[0],
+                    dates[1]);
           } else if (!citation.isEmpty()) {
             String source =
                 c.scalar(
-                    "select e.excerpt " + CITATIONS + " and r.id=? and e.id=? for update",
+                    "select e.excerpt " + CITATIONS + " and r.id=? and e.id=? for share",
                     u.id(),
                     u.tenant(),
                     run,

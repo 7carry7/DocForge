@@ -105,6 +105,8 @@ def check_ports():
 @contextmanager
 def services(space, mode, *, ocr=True, strategy=None, configure=None, inspect_logs=None):
     check_ports()
+    if mode == "live" and space == "local" and env.get("GENERATION_MODEL") == "deepseek-flash":
+        env.update(MODEL_PROVIDER="deepseek", MODEL_FALLBACK="ollama")
     if mode == "live" and not (
         env.get("MODEL_BASE_URL")
         and env.get("GENERATION_MODEL")
@@ -253,6 +255,14 @@ def services(space, mode, *, ocr=True, strategy=None, configure=None, inspect_lo
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["live"] and len(sys.argv) == 3 and int(sys.argv[2]) > 0:
+        limit = int(env.get("MODEL_MAX_CALLS") or 0)
+        budget = int(sys.argv[2])
+        env.update(
+            MODEL_MAX_CALLS=str(min(limit, budget) if limit > 0 else budget),
+            MODEL_MAX_INPUT="2048",
+            MODEL_TIMEOUT="45",
+        )
     with services("local", sys.argv[1] if len(sys.argv) > 1 else "mock") as (_, _, _, running):
         print("Local credentials: .env.accounts. Press Ctrl+C to stop.", flush=True)
         while all(p.poll() is None for p in running.values()):

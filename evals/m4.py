@@ -133,7 +133,7 @@ def variant(cur, actor, key):
             cur.execute("delete from travel_night where actor=%s and trip='TR-03'", (actor,))
 
 
-def measure(case, client, cur, space):
+def measure(case, client, cur, space, *, ranking=None):
     key = case["questionId"]
     question = case["question"]
     group = "retrieval" if int(key[1:]) <= 40 else "tool" if int(key[1:]) <= 50 else "abstain"
@@ -165,11 +165,19 @@ def measure(case, client, cur, space):
             top = []
             for day in dates:
                 hits = search(client, question, day, embedding)
-                top.extend(select(question, hits, "hybrid"))
+                selected = select(question, hits, ranking or "hybrid")
+                if ranking == "rerank":
+                    assert selected and all("rerank" in hit for hit in selected)
+                top.extend(selected)
+            if ranking:
+                row["firstHit"] = any(matches(ref, top[0]) for ref in refs) if top else False
             row["top"] = [[h["location"]["source"][:3], h["location"]["heading"]] for h in top]
             row["matched"] = sum(any(matches(ref, h) for h in top) for ref in refs)
         with variant(cur, space + "-" + actor, key):
+            start = time.monotonic()
             result = ask(client, question)
+            if ranking:
+                row["qaMs"] = round((time.monotonic() - start) * 1000)
         row["traceId"] = result["traceId"]
         sources = []
         for frame in result["frames"]:
@@ -202,9 +210,14 @@ def measure(case, client, cur, space):
         calls = cur.fetchall()
         row["calls"] = calls
         row["actor"] = actor
-        row["tokens"] = json.loads(
+        timeline = json.loads(
             scalar(cur, "select timeline from agent_trace where run_id=%s", result["runId"]) or "{}"
-        ).get("tokens")
+        )
+        row["tokens"] = timeline.get("tokens")
+        if ranking:
+            row["rerankMs"] = timeline.get("durationsMs", {}).get("rerank")
+            row["provider"] = timeline.get("provider")
+            row["degraded"] = timeline.get("degraded", [])
         if group == "tool" and case["expectedAction"] == "tool":
             if any(status != "OK" for _, status in calls):
                 row["failure"] = "tool call failed"

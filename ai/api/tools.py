@@ -3,6 +3,7 @@
 import json
 import time
 import re
+from ai.api.breakers import mcp
 
 
 TOOLS = {
@@ -37,7 +38,7 @@ class TravelClient:
     def rpc(self, method, params, notify=False):
         before = time.perf_counter()
         try:
-            return self._rpc(method, params, notify)
+            return mcp[method].call(self._rpc, method, params, notify)
         finally:
             if self.timeline is not None:
                 durations = self.timeline["durationsMs"]

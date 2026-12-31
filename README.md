@@ -57,7 +57,7 @@ M1 累积执行 M0 的环境、构建、合成数据、契约、进程及容器�
 
 ## M4 故障回归与复演
 
-[60 题评测、压测与限制](docs/M4-results.md) · [运行和恢复手册](docs/M4.md)
+[60 题评测、压测与限制](docs/M4-results.md) · [模型调度压测对比](docs/model-scheduling.md) · [运行和恢复手册](docs/M4.md)
 
 按 [M3](docs/M3.md) 准备本地权重。以下命令应生成 faults.json、spans.jsonl、scorecard.md 和 load.json。mock 仅检查功能，不计真实模型性能。真实验收改用 live，耗时较长。常规运行不访问封存题。
 

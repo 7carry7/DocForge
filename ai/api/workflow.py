@@ -177,7 +177,9 @@ def run_graph(run, client):
                 timeline["tokens"],
             )
             choice = (reply or {}).get("plan")
-        except (ValueError, AttributeError):
+        except (httpx.HTTPError, ValueError, AttributeError):
+            # Registered deterministic plans remain usable on planner outage.
+            timeline["plannerUnavailable"] = True
             choice = None
         finally:
             elapsed("model", before)
