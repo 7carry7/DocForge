@@ -44,6 +44,10 @@ def validate(tasks, budget=3):
     return plan
 
 
+def use_evidence_path(strategy, path, date):
+    return strategy == "hybrid" and path == "search" and date is None
+
+
 def route(q):
     if re.fullmatch(r"(你好|您好|嗨|帮助|/help|hello|hi)[！!。？? ]*", q.strip(), re.I):
         return "hello"
@@ -146,6 +150,8 @@ def run_graph(run, client):
         ):
             timeline["degraded"].append("VECTOR_UNAVAILABLE")
         body = dict(**grant, query=query, embedding=embedding)
+        if embedding and use_evidence_path(strategy, path, date):
+            body["evidencePath"] = True
         if date:
             body["asOf"] = date
         before = time.perf_counter()

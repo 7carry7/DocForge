@@ -72,6 +72,7 @@ def test_reuse_and_verify(monkeypatch):
         [
             {"evidence": 0, "answer": ""},
             {"mode": "chain", "queries": ["船 码头", "入口"]},
+            {},
             {"id": 1, "link": "红叶码头", "next": "红叶码头 入口"},
             {"id": 1},
             {"complete": True},
@@ -81,4 +82,4 @@ def test_reuse_and_verify(monkeypatch):
     result, tl, queries = ask()
     assert result["links"] == ["红叶码头"]
     assert queries == [question, "红叶码头 入口"]
-    assert tl["modelCalls"] == 5 and tl["secondaryRoute"]
+    assert tl["modelCalls"] == 6 and tl["secondaryRoute"]

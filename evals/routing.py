@@ -25,34 +25,46 @@ from ai.api.multihop import candidate
 EXTRA = Path("evals/routing.yaml")
 
 
-def evaluate(out):
-    bank = yaml.safe_load(BANK.read_text("utf8"))
-    # All previously excluded cases, regardless of their answerability.
-    bank["cases"] = [case for case in bank["cases"] if not candidate(case[1])]
-    assert len(bank["cases"]) == 12
-    extra = yaml.safe_load(EXTRA.read_text("utf8"))
-    bank["documents"].update(extra["documents"])
-    bank["cases"].extend(extra["cases"])
+def evaluate(out, *, planning=False, snapshot=False, retrieval=False, holdout=False):
+    validation = Path("evals/retrieval_holdout.yaml")
+    if holdout:
+        snapshot = retrieval = True
+        bank = yaml.safe_load(validation.read_text("utf8"))
+    else:
+        bank = yaml.safe_load(BANK.read_text("utf8"))
+        if not planning:
+            # All previously excluded cases, regardless of their answerability.
+            bank["cases"] = [case for case in bank["cases"] if not candidate(case[1])]
+            assert len(bank["cases"]) == 12
+        else:
+            challenge = yaml.safe_load(Path("evals/planning.yaml").read_text("utf8"))
+            bank["documents"].update(challenge["documents"])
+            bank["cases"].extend(challenge["cases"])
+        extra = yaml.safe_load(EXTRA.read_text("utf8"))
+        bank["documents"].update(extra["documents"])
+        bank["cases"].extend(extra["cases"])
     texts = {
         f"{k}.{i}": s for k, lines in bank["documents"].items() for i, s in enumerate(lines, 1)
     }
     cases = {key: (q, r.split()) for key, q, r in bank["cases"]}
-    assert len(cases) == len(bank["cases"]) == 28 and len(set(texts.values())) == len(texts)
+    assert len(cases) == len(bank["cases"]) == (18 if holdout else 56 if planning else 28)
+    assert len(set(texts.values())) == len(texts)
     assert all(set(refs) <= texts.keys() for q, refs in cases.values())
-    cfg = dotenv_values(".env")
-    assert (
-        cfg["MODEL_BASE_URL"].rstrip("/")
-        in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
-        and cfg["GENERATION_MODEL"] == "deepseek-flash"
-    )
-    env.update({k: cfg[k] for k in ("MODEL_BASE_URL", "MODEL_API_KEY", "GENERATION_MODEL")})
-    env.update(
-        MODEL_PROVIDER="deepseek",
-        MODEL_FALLBACK="ollama",
-        MODEL_MAX_CALLS="160",
-        MODEL_MAX_INPUT="2048",
-        MODEL_TIMEOUT="45",
-    )
+    if not snapshot:
+        cfg = dotenv_values(".env")
+        assert (
+            cfg["MODEL_BASE_URL"].rstrip("/")
+            in ("https://api.deepseek.com", "https://api.deepseek.com/v1")
+            and cfg["GENERATION_MODEL"] == "deepseek-flash"
+        )
+        env.update({k: cfg[k] for k in ("MODEL_BASE_URL", "MODEL_API_KEY", "GENERATION_MODEL")})
+        env.update(
+            MODEL_PROVIDER="deepseek",
+            MODEL_FALLBACK="ollama",
+            MODEL_MAX_CALLS="600" if planning else "160",
+            MODEL_MAX_INPUT="2048",
+            MODEL_TIMEOUT="45",
+        )
     space = "test" + secrets.token_hex(6)
     order = sorted(cases)
     random.Random(417).shuffle(order)
@@ -67,13 +79,25 @@ def evaluate(out):
         *Path("ai/api").glob("*.py"),
         *Path("ai/shared").glob("*.py"),
     ]
+    if holdout:
+        paths.append(validation)
+    if planning:
+        paths.extend([Path("evals/planning.yaml"), Path("tests/planning_api.py")])
+    if retrieval:
+        paths.extend(
+            [
+                Path("tests/retrieval_api.py"),
+                Path("backend/src/main/java/io/docforge/EvidencePath.java"),
+                Path("backend/src/main/java/io/docforge/Runs.java"),
+            ]
+        )
     store(
         out / "freeze.json",
         dict(
             space=space,
             order=order,
             rubric=RUBRIC,
-            model="deepseek-flash",
+            model=None if snapshot else "deepseek-flash",
             strategy="hybrid",
             hashes={str(p): sha256(p.read_bytes()).hexdigest() for p in paths},
         ),
@@ -82,13 +106,15 @@ def evaluate(out):
     flag = out / "arm"
 
     def configure(commands):
-        commands["api"][0][3] = "tests.route_api:app"
+        commands["api"][0][3] = "tests.planning_api:app" if planning else "tests.route_api:app"
+        if retrieval:
+            commands["api"][0][3] = "tests.retrieval_api:app"
         commands["api"][1]["TEST_ARM"] = str(flag.resolve())
         commands["worker"][1]["DF_PROCESS_MODEL"] = ""
 
     with ExitStack() as stack:
         accounts, *_ = stack.enter_context(
-            services(space, "live", strategy="hybrid", configure=configure)
+            services(space, "mock" if snapshot else "live", strategy="hybrid", configure=configure)
         )
         admin, user = [
             stack.enter_context(closing(member(accounts, k))) for k in ("A-admin", "A-001")
@@ -116,6 +142,58 @@ def evaluate(out):
             wait_job(admin, data["jobId"])
             print(name, "published", flush=True)
         store(out / "sources.json", names)
+        if snapshot or retrieval:
+            from ai.shared.retrieval import vector
+
+            with (out / "pool.jsonl").open("x", encoding="utf8") as log:
+                for key in order:
+                    q, refs = cases[key]
+                    embedding = vector(q, "hybrid")
+                    assert embedding
+                    hits = (
+                        user.post("retrieval", json=dict(query=q, embedding=embedding))
+                        .raise_for_status()
+                        .json()
+                    )
+                    pool = []
+                    for hit in hits:
+                        loc = hit["location"]
+                        ref = names[loc["source"]] + "." + str(loc["paragraph"])
+                        assert texts[ref] == hit["text"]
+                        pool.append(
+                            dict(
+                                ref=ref,
+                                text=hit["text"],
+                                location={"source": loc["source"]},
+                                bm25=hit.get("bm25Rank"),
+                                dense=hit.get("vectorRank"),
+                            )
+                        )
+                    ranked = []
+                    if retrieval:
+                        newer = (
+                            user.post(
+                                "retrieval",
+                                json=dict(query=q, embedding=embedding, evidencePath=True),
+                            )
+                            .raise_for_status()
+                            .json()
+                        )
+                        refs_by_id = {
+                            h["chunkId"]: p["ref"] for h, p in zip(hits, pool, strict=True)
+                        }
+                        ranked = [refs_by_id[h["chunkId"]] for h in newer]
+                        assert sorted(ranked) == sorted(refs_by_id.values())
+                    print(
+                        json.dumps(
+                            dict(id=key, question=q, anchors=refs, pool=pool, ranked=ranked),
+                            ensure_ascii=False,
+                        ),
+                        file=log,
+                        flush=True,
+                    )
+        if snapshot:
+            return
         with (out / "results.jsonl").open("x", encoding="utf8") as log:
             pairs = [
                 (key, arm)
@@ -163,4 +241,10 @@ def evaluate(out):
 
 
 if __name__ == "__main__":
-    evaluate(Path(sys.argv[1]))
+    evaluate(
+        Path(sys.argv[1]),
+        planning=any(a in sys.argv[2:] for a in ("--planning", "--snapshot", "--retrieval")),
+        holdout="--holdout" in sys.argv[2:],
+        snapshot="--snapshot" in sys.argv[2:],
+        retrieval="--retrieval" in sys.argv[2:],
+    )

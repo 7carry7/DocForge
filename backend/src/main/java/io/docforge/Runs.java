@@ -244,7 +244,7 @@ where r.id=? and r.trace=? and r.grant_ref=? and not terminal and deadline>now(6
       visible(doc != null);
       c.readable(user, doc);
     }
-    return hits;
+    return body.path("evidencePath").asBoolean(false) ? EvidencePath.rank(query, hits) : hits;
   }
 
   @PostMapping("/api/documents/{doc}/vectors")
